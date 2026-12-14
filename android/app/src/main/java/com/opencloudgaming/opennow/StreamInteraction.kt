@@ -2,6 +2,7 @@ package com.opencloudgaming.opennow
 
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.view.InputDevice
 import android.view.MotionEvent
 import org.webrtc.GlRectDrawer
 import org.webrtc.GlShader
@@ -621,6 +622,14 @@ internal class MouseMotionAccumulator(
 /** A point in the stream's own pixel space, as produced by [streamPointForTouch]. */
 internal data class StreamPoint(val x: Float, val y: Float)
 
+internal data class StreamVideoBounds(val left: Float, val top: Float, val width: Float, val height: Float) {
+    fun streamPoint(x: Float, y: Float, streamWidth: Int, streamHeight: Int): StreamPoint {
+        val relativeX = (x - left) / width
+        val relativeY = (y - top) / height
+        return StreamPoint(relativeX * streamWidth, relativeY * streamHeight)
+    }
+}
+
 /** Phase of a single finger, as the host expects it on the wire. */
 internal object TouchPhase {
     const val DOWN = 1
@@ -716,18 +725,10 @@ internal fun buildTouchBatch(
     allocator: TouchSlotAllocator,
     phase: Int,
     pointers: List<TouchPointerSample>,
-    viewWidth: Int,
-    viewHeight: Int,
-    streamWidth: Int,
-    streamHeight: Int,
-    stretchToFit: Boolean,
-    renderingAspectRatio: Float,
-    presentationZoomScale: Float = 1f,
-    presentationTranslationX: Float = 0f,
-    presentationTranslationY: Float = 0f,
+    videoBounds: StreamVideoBounds,
     timestampUs: Long = 0L,
 ): List<TouchRecord> {
-    if (viewWidth <= 0 || viewHeight <= 0 || streamWidth <= 0 || streamHeight <= 0) return emptyList()
+    if (videoBounds.width <= 0f || videoBounds.height <= 0f) return emptyList()
 
     // A lift must always be reported, wherever the finger ended up. Swallowing one leaves the host
     // holding that finger down for the rest of the session.
@@ -737,24 +738,9 @@ internal fun buildTouchBatch(
     for (pointer in pointers) {
         if (records.size >= MAX_TOUCH_RECORDS_PER_BATCH) break
 
-        val point = streamPointForTouch(
-            touchX = pointer.x,
-            touchY = pointer.y,
-            viewWidth = viewWidth,
-            viewHeight = viewHeight,
-            streamWidth = streamWidth,
-            streamHeight = streamHeight,
-            stretchToFit = stretchToFit,
-            renderingAspectRatio = renderingAspectRatio,
-            presentationZoomScale = presentationZoomScale,
-            presentationTranslationX = presentationTranslationX,
-            presentationTranslationY = presentationTranslationY,
-            clamp = false,
-        )
-        val x = point.x / streamWidth * TOUCH_COORDINATE_MAX
-        val y = point.y / streamHeight * TOUCH_COORDINATE_MAX
-        val radiusX = pointer.radiusX / streamWidth * TOUCH_COORDINATE_MAX
-        val radiusY = pointer.radiusY / streamHeight * TOUCH_COORDINATE_MAX
+        val (x, y) = videoBounds.streamPoint(pointer.x, pointer.y, TOUCH_COORDINATE_MAX, TOUCH_COORDINATE_MAX)
+        val radiusX = pointer.radiusX / videoBounds.width * TOUCH_COORDINATE_MAX
+        val radiusY = pointer.radiusY / videoBounds.height * TOUCH_COORDINATE_MAX
 
         val finiteSample = x.isFinite() && y.isFinite() && radiusX.isFinite() && radiusY.isFinite()
         if (!finiteSample && !lifting) continue
@@ -862,8 +848,8 @@ internal fun streamPointForTouch(
         return StreamPoint(Float.NaN, Float.NaN)
     }
 
-    val x = (untransformedTouchX - offsetX) / videoWidth * streamWidth
-    val y = (untransformedTouchY - offsetY) / videoHeight * streamHeight
+    val (x, y) = StreamVideoBounds(offsetX, offsetY, videoWidth, videoHeight)
+        .streamPoint(untransformedTouchX, untransformedTouchY, streamWidth, streamHeight)
     if (!x.isFinite() || !y.isFinite()) {
         return StreamPoint(Float.NaN, Float.NaN)
     }
@@ -933,9 +919,7 @@ internal class TouchMouseState {
         height: Int = 0,
         stretchToFit: Boolean = false,
         renderingAspectRatio: Float = 0f,
-        presentationZoomScale: Float = 1f,
-        presentationTranslationX: Float = 0f,
-        presentationTranslationY: Float = 0f,
+        videoBounds: StreamVideoBounds? = null,
         decodedStreamWidth: Int = 0,
         decodedStreamHeight: Int = 0,
     ): Boolean {
@@ -957,25 +941,32 @@ internal class TouchMouseState {
             val streamHeight = if (decodedStreamHeight > 0) decodedStreamHeight else settingsRes.second
 
             return directClickMousePosition(
-                streamPointForTouch(
-                    touchX = event.getX(index),
-                    touchY = event.getY(index),
-                    viewWidth = width,
-                    viewHeight = height,
-                    streamWidth = streamWidth,
-                    streamHeight = streamHeight,
-                    stretchToFit = stretchToFit,
-                    renderingAspectRatio = renderingAspectRatio,
-                    presentationZoomScale = presentationZoomScale,
-                    presentationTranslationX = presentationTranslationX,
-                    presentationTranslationY = presentationTranslationY,
-                ),
+                videoBounds?.streamPoint(event.getX(index), event.getY(index), streamWidth, streamHeight)
+                    ?: streamPointForTouch(
+                        touchX = event.getX(index),
+                        touchY = event.getY(index),
+                        viewWidth = width,
+                        viewHeight = height,
+                        streamWidth = streamWidth,
+                        streamHeight = streamHeight,
+                        stretchToFit = stretchToFit,
+                        renderingAspectRatio = renderingAspectRatio,
+                    ),
                 streamWidth,
                 streamHeight,
             )
         }
 
         if (directClick && !combined) {
+            fun finishDirectPointer(index: Int) {
+                // Lift-off coordinates can shift as the finger loses contact. Keep the last
+                // DOWN/MOVE position, while preserving external mouse release positioning.
+                if (index >= 0 && !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+                    directClickMouse.move(positionAt(index), client::sendDirectClickMousePosition)
+                }
+                directClickMouse.release(client::setDirectClickMouseButton)
+                activePointerId = -1
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                     val index = if (event.actionMasked == MotionEvent.ACTION_DOWN) 0 else event.actionIndex
@@ -1023,18 +1014,13 @@ internal class TouchMouseState {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val index = event.findPointerIndex(activePointerId)
-                    if (index >= 0) directClickMouse.move(positionAt(index), client::sendDirectClickMousePosition)
-                    directClickMouse.release(client::setDirectClickMouseButton)
-                    activePointerId = -1
+                    finishDirectPointer(event.findPointerIndex(activePointerId))
                     return true
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
                     val releasedId = event.getPointerId(event.actionIndex)
                     if (releasedId == activePointerId) {
-                        directClickMouse.move(positionAt(event.actionIndex), client::sendDirectClickMousePosition)
-                        directClickMouse.release(client::setDirectClickMouseButton)
-                        activePointerId = -1
+                        finishDirectPointer(event.actionIndex)
                     }
                     return true
                 }
@@ -1196,7 +1182,7 @@ internal class TouchMouseState {
             doubleTapDragCandidate = false
             if (selecting) NativeInputDiagnostics.add("touch double tap drag start")
         }
-        sendMouseDelta(x - lastX, y - lastY, eventTimeMs, client)
+        motionAccumulator.sendTouchMouseDelta(x - lastX, y - lastY, eventTimeMs, client)
         lastX = x
         lastY = y
     }
@@ -1209,12 +1195,12 @@ internal class TouchMouseState {
     ) {
         val x = event.getX(index)
         val y = event.getY(index)
+        // UP ends the gesture; its coordinates are not another movement sample. Flush only
+        // deltas already collected from MOVE so rate limiting cannot lose the drag's tail.
+        motionAccumulator.sendTouchMouseDelta(0f, 0f, event.eventTime, client, force = true)
         if (combinedSlideDirectClick) {
             if (activePointerId < 0) return
             val click = doubleTapDirectClick.finish(x, y, event.eventTime)
-            if (doubleTapDirectClick.isSliding && !scrollGestureOccurred && !twoFingerTapCandidate) {
-                sendMouseDelta(x - lastX, y - lastY, event.eventTime, client, force = true)
-            }
             if (click) {
                 positionAt(index)?.let { position ->
                     // K&M overlay buttons own clicks, but a double tap must still position the
@@ -1228,15 +1214,6 @@ internal class TouchMouseState {
             scrollGestureOccurred = false
             return
         }
-        sendMouseDelta(
-            dx = x - lastX,
-            dy = y - lastY,
-            eventTimeMs = event.eventTime,
-            client = client,
-            force = true,
-        )
-        lastX = x
-        lastY = y
         val tapDistanceX = abs(x - downX)
         val tapDistanceY = abs(y - downY)
         val wasTap = activePointerId >= 0 &&
@@ -1280,24 +1257,6 @@ internal class TouchMouseState {
         if (!lastTapX.isFinite() || !lastTapY.isFinite()) return false
         return abs(event.getX(index) - lastTapX) <= TOUCH_MOUSE_DOUBLE_TAP_SLOP_PX &&
             abs(event.getY(index) - lastTapY) <= TOUCH_MOUSE_DOUBLE_TAP_SLOP_PX
-    }
-
-    private fun sendMouseDelta(
-        dx: Float,
-        dy: Float,
-        eventTimeMs: Long,
-        client: TouchMouseOutput,
-        force: Boolean = false,
-    ) {
-        val delta = motionAccumulator.add(
-            dx = dx,
-            dy = dy,
-            eventTimeMs = eventTimeMs,
-            sensitivity = client.settings.effectiveTouchMouseSensitivity(),
-            acceleration = client.settings.mouseAcceleration,
-            force = force,
-        ) ?: return
-        client.sendRawMouseMove(delta.dx, delta.dy)
     }
 
     companion object {

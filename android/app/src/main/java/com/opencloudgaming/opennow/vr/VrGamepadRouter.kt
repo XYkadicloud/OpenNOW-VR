@@ -127,37 +127,10 @@ class VrGamepadRouter {
             // must never reach the stream game either.
             if (menuOpen || alreadyDown || comboFired) return VrCommand.Consumed
         }
-        // The OS repeats ACTION_DOWN while a key is held. Outside the menu those repeats must stay
-        // pass-through so the game keeps its original behaviour. A repeat is also the only clock
-        // tick this pure-JVM state machine gets: the timer is normally armed on the initial
-        // ACTION_DOWN (see below) and a repeat merely checks whether 500 ms have elapsed. The
-        // MIN_VALUE arm below is only a defensive fallback for a hold that became valid later.
+        // Some Bluetooth controllers emit no repeat at all. Android schedules pollHolds at
+        // the same deadline as this path. Both use the same latches, so only one can fire.
         if (alreadyDown) {
-            if (!menuOpen) {
-                // L2+R2 long-press -> ONE edge-triggered ON/OFF toggle. It deliberately does NOT
-                // cycle the three layout styles; those are settings (user request). The latch is
-                // cleared only when a trigger is released, so OS key-repeat cannot re-fire it.
-                if (vrEnabled && passthroughComboNow && !passthroughHoldFired &&
-                    passthroughHoldStartMs != Long.MIN_VALUE &&
-                    timeMs - passthroughHoldStartMs >= VrKeys.PASSTHROUGH_LONG_PRESS_MS
-                ) {
-                    passthroughHoldFired = true
-                    return VrCommand.TogglePassthrough
-                }
-                if (vrEnabled && menuHoldActive()) {
-                    if (menuHoldStartMs == Long.MIN_VALUE) {
-                        menuHoldStartMs = timeMs
-                    } else if (!menuHoldFired &&
-                        timeMs - menuHoldStartMs >= VrKeys.MENU_LONG_PRESS_MS
-                    ) {
-                        menuHoldFired = true
-                        return VrCommand.ToggleMenu
-                    }
-                } else {
-                    clearMenuHold()
-                }
-                return VrCommand.PassThrough
-            }
+            if (!menuOpen) return pollHolds(timeMs)
             // In the menu only the D-pad repeats: holding A/B/SELECT must never confirm or close
             // repeatedly. Repeat cadence follows the user's "menu repeat" setting (>= 80 ms).
             if (keyCode !in REPEATABLE_MENU_KEYS) return VrCommand.Consumed
@@ -179,11 +152,7 @@ class VrGamepadRouter {
         ) {
             passthroughHoldStartMs = timeMs
         }
-        // Arm the long-press timer as soon as the hold becomes active: the initial ACTION_DOWN of
-        // the second START/SELECT key, or of MODE. Starting it on the first OS key-repeat instead
-        // would add that controller's repeat delay (~400 ms, varies per device) on top of the
-        // user's 500 ms hold. Repeats are still required to FIRE (this class has no timer/Handler
-        // of its own), they just no longer start the clock.
+        // Start the clock at the second DOWN, independent of the OS repeat delay.
         if (vrEnabled && menuHoldActive()) {
             if (menuHoldStartMs == Long.MIN_VALUE) {
                 menuHoldStartMs = timeMs
@@ -283,6 +252,34 @@ class VrGamepadRouter {
         VrKeys.BUTTON_B -> VrCommand.CloseMenu
         in VrKeys.MENU_CLOSE_KEYS -> VrCommand.CloseMenu
         else -> VrCommand.Consumed
+    }
+
+    internal fun nextHoldMs(): Long? {
+        if (!vrEnabled || menuOpen) return null
+        val menu = if (!menuHoldFired && menuHoldStartMs != Long.MIN_VALUE) {
+            menuHoldStartMs + VrKeys.MENU_LONG_PRESS_MS
+        } else Long.MAX_VALUE
+        val camera = if (!passthroughHoldFired && passthroughHoldStartMs != Long.MIN_VALUE) {
+            passthroughHoldStartMs + VrKeys.PASSTHROUGH_LONG_PRESS_MS
+        } else Long.MAX_VALUE
+        return minOf(menu, camera).takeUnless { it == Long.MAX_VALUE }
+    }
+
+    internal fun pollHolds(nowMs: Long): VrCommand {
+        if (!vrEnabled || menuOpen) return VrCommand.PassThrough
+        if (!menuHoldFired && menuHoldActive() && menuHoldStartMs != Long.MIN_VALUE &&
+            nowMs - menuHoldStartMs >= VrKeys.MENU_LONG_PRESS_MS
+        ) {
+            menuHoldFired = true
+            return VrCommand.ToggleMenu
+        }
+        if (!passthroughHoldFired && passthroughComboHeld() && passthroughHoldStartMs != Long.MIN_VALUE &&
+            nowMs - passthroughHoldStartMs >= VrKeys.PASSTHROUGH_LONG_PRESS_MS
+        ) {
+            passthroughHoldFired = true
+            return VrCommand.TogglePassthrough
+        }
+        return VrCommand.PassThrough
     }
 
     private fun comboPressed(): Boolean = VrKeys.VR_TOGGLE_COMBOS.any { (a, b) ->

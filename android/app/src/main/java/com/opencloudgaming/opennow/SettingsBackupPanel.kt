@@ -6,7 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import com.opencloudgaming.opennow.SettingsButton as Button
 import androidx.compose.material3.MaterialTheme
 import com.opencloudgaming.opennow.SettingsOutlinedButton as OutlinedButton

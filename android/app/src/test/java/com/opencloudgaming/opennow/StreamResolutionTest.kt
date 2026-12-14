@@ -215,12 +215,14 @@ class StreamResolutionTest {
             colorQuality = ColorQuality.TenBit420,
         )
         val recovery = requested.androidSafeVideoFallback()
+        val reason = "AV1 was requested but WebRTC did not negotiate it; restarting with safe H264 profile"
 
         val status = activeStreamModeStatus(
             requestedSettings = requested,
             transportSettings = recovery,
             decodedResolution = "3840x2160",
             serverNegotiatedResolution = "3840x2160",
+            recoveryReason = reason,
         )
 
         assertEquals(null, status?.resolutionSource)
@@ -237,15 +239,45 @@ class StreamResolutionTest {
             status?.let(::activeStreamModeDisplayChanges)?.first(),
         )
         assertFalse(status?.let(::activeStreamModeDisplayChanges).orEmpty().any { it.label == "Resolution" })
-        val reason = "AV1 was requested but WebRTC did not negotiate it; restarting with safe H264 profile"
         assertEquals(
             "WebRTC could not negotiate the requested AV1 codec for this connection, so OpenNOW retried the local video transport with H264.",
             status?.let { activeStreamModeCauseAssessment(it, reason).summary },
         )
-        val report = status?.let { activeStreamModeDeveloperReport(it, reason) }
-        assertEquals("Automatic stream change: Codec AV1 to H264", report?.title)
-        assertTrue(report?.description.orEmpty().contains("- Codec: AV1 -> H264"))
-        assertTrue(report?.description.orEmpty().contains("Recorded recovery event:"))
+        val diagnostics = status?.diagnosticSummary(reason).orEmpty()
+        assertTrue(diagnostics.contains("profileSource=VideoRecovery"))
+        assertTrue(diagnostics.contains("Codec AV1 -> H264"))
+        assertTrue(diagnostics.contains("Color"))
+    }
+
+    @Test
+    fun resumingSixtyFpsSessionDoesNotInventA360FpsVideoStall() {
+        val requested = StreamSettings(fps = 360)
+        val status = requireNotNull(activeStreamModeStatus(
+            requestedSettings = requested,
+            transportSettings = requested.copy(fps = 60),
+            decodedResolution = "1920x1080",
+            resumedSession = true,
+        ))
+        assertFalse(status.safeVideoRecoveryActive)
+        assertEquals(ActiveStreamProfileChangeSource.ResumedSession, status.profileChangeSource)
+        val diagnostics = status.diagnosticSummary(null)
+        assertTrue(diagnostics.contains("FPS 360 -> 60"))
+        assertTrue(diagnostics.contains("existing cloud session"))
+        assertFalse(diagnostics.contains("stopped progressing"))
+    }
+
+    @Test
+    fun profileMismatchWithoutRecordedRecoveryUsesNeutralCause() {
+        val requested = StreamSettings(fps = 120)
+        val status = requireNotNull(activeStreamModeStatus(
+            requestedSettings = requested,
+            transportSettings = requested.copy(fps = 60),
+            decodedResolution = "1920x1080",
+            recoveryReason = " ",
+        ))
+        assertFalse(status.safeVideoRecoveryActive)
+        assertEquals(ActiveStreamProfileChangeSource.LocalProfileAdjustment, status.profileChangeSource)
+        assertTrue(activeStreamModeCauseAssessment(status, null).summary.contains("No video recovery event"))
     }
 
     @Test
@@ -261,9 +293,41 @@ class StreamResolutionTest {
         )
 
         assertEquals(
-            "The cloud server selected 1366x768 instead of the requested 1680x720. This was a server/session negotiation decision, not a change to your saved setting.",
+            "The cloud server selected 1366x768 during session negotiation.",
             activeStreamModeCauseAssessment(status, null).summary,
         )
+    }
+
+    @Test
+    fun providerEchoOfAdjustedProfileDoesNotLookLikeAFallback() {
+        val requested = StreamSettings(resolution = "1280x720", aspectRatio = "16:9", maxBitrateMbps = 7)
+        val status = requireNotNull(activeStreamModeStatus(
+            requestedSettings = requested,
+            transportSettings = requested.copy(resolution = "1376x640", aspectRatio = "19.5:9", maxBitrateMbps = 9),
+            decodedResolution = "1376x640",
+            serverNegotiatedResolution = "1376x640",
+        ))
+
+        assertEquals(null, status.resolutionSource)
+        val diagnostics = status.diagnosticSummary(null)
+        assertTrue(diagnostics.contains("Max bitrate 7 Mbps -> 9 Mbps"))
+        assertFalse(diagnostics.contains("cloud server selected"))
+    }
+
+    @Test
+    fun resumedProfileAndLaterOutputModeHaveSeparateCauses() {
+        val requested = StreamSettings(resolution = "1280x720", aspectRatio = "16:9", fps = 30)
+        val status = requireNotNull(activeStreamModeStatus(
+            requestedSettings = requested,
+            transportSettings = requested.copy(resolution = "1376x640", aspectRatio = "19.5:9", fps = 60),
+            decodedResolution = "1138x640",
+            serverNegotiatedResolution = "1376x640",
+            resumedSession = true,
+        ))
+
+        val summary = activeStreamModeCauseAssessment(status, null).summary
+        assertTrue(summary.contains("resumed an existing cloud session"))
+        assertTrue(summary.contains("decoded stream changed to 1138x640"))
     }
 
     @Test
@@ -363,52 +427,6 @@ class StreamResolutionTest {
     }
 
     @Test
-    fun widePhoneStretchScalesOnlyWidthWithoutCropping() {
-        val scale = streamStretchScale(
-            enabled = true,
-            viewportAspectRatio = 2400f / 1080f,
-            streamAspectRatio = 1280f / 720f,
-        )
-
-        assertEquals(1.25f, scale.first, 0.0001f)
-        assertEquals(1f, scale.second, 0.0001f)
-    }
-
-    @Test
-    fun stretchUsesDecodedAspectWhenGameChangesItsOutputMode() {
-        val selectedAspect = 1920f / 1080f
-        val decodedAspect = streamStretchContentAspectRatio(
-            selectedAspectRatio = selectedAspect,
-            decodedResolution = "1728x1080",
-        )
-        val scale = streamStretchScale(
-            enabled = true,
-            viewportAspectRatio = selectedAspect,
-            streamAspectRatio = decodedAspect,
-        )
-
-        assertEquals(1.6f, decodedAspect, 0.0001f)
-        assertEquals(10f / 9f, scale.first, 0.0001f)
-        assertEquals(1f, scale.second, 0.0001f)
-    }
-
-    @Test
-    fun stretchFallsBackToSelectedAspectUntilDecodedModeIsKnown() {
-        val selectedAspect = 16f / 9f
-
-        assertEquals(
-            selectedAspect,
-            streamStretchContentAspectRatio(selectedAspect, decodedResolution = null),
-            0.0001f,
-        )
-        assertEquals(
-            selectedAspect,
-            streamStretchContentAspectRatio(selectedAspect, decodedResolution = "invalid"),
-            0.0001f,
-        )
-    }
-
-    @Test
     fun pinchZoomIsDisabledWhileTouchControllerIsVisible() {
         assertFalse(
             streamPinchZoomEnabled(
@@ -482,14 +500,15 @@ class StreamResolutionTest {
     }
 
     @Test
-    fun freePlanPhoneResolutionFallbackPreservesAspectAndUsesAndroidIdentity() {
+    fun freePlanPhoneResolutionFallbackPreservesAspectWithoutEnablingNvst() {
         val adjusted = StreamSettings(resolution = "2340x1080", aspectRatio = "19.5:9", fps = 120)
             .eligibleForAndroidLaunch(SubscriptionInfo(membershipTier = "FREE"), null, androidTvProfile = false)
 
         assertEquals("1376x640", adjusted.resolution)
         assertEquals("19.5:9", adjusted.aspectRatio)
         assertEquals(60, adjusted.fps)
-        assertTrue(adjusted.requiresNativeAndroidCloudMatchMode())
+        assertFalse(adjusted.requiresNativeAndroidCloudMatchMode())
+        assertTrue(adjusted.copy(experimentalNvst = true).requiresNativeAndroidCloudMatchMode())
     }
 
     @Test
@@ -986,6 +1005,10 @@ class StreamResolutionTest {
         assertEquals(
             "mismatched",
             activeSessionLaunchConflict(listOf(mismatched), launchAppId = 100, settings = settings)?.sessionId,
+        )
+        assertEquals(
+            "mismatched",
+            activeSessionLaunchConflict(listOf(mismatched), launchAppId = null, settings = settings)?.sessionId,
         )
     }
 

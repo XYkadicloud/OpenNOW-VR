@@ -23,15 +23,23 @@ androidComponents.onVariants { variant ->
     )
 }
 
+val bundleRequest = Regex(
+    "bundle(?:Debug|Release)?|(?:package|sign)(?:Debug|Release)Bundle",
+    RegexOption.IGNORE_CASE,
+)
 val buildingPlayReleaseBundle =
     providers.gradleProperty("distribution").orNull.equals("play-store", ignoreCase = true) ||
         gradle.startParameter.taskNames.any { taskName ->
-            taskName.substringAfterLast(":").equals("bundleRelease", ignoreCase = true)
+            bundleRequest.matches(taskName.substringAfterLast(":"))
         }
 
 android {
     namespace = "com.opencloudgaming.opennow"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.opencloudgaming.opennow"
@@ -40,13 +48,13 @@ android {
         // target changes are audited; LAN access is permission-gated at its feature boundary.
         //noinspection EditedTargetSdkVersion
         targetSdk = 37
-        versionCode = 193
-        versionName = "2.3.8"
+        versionCode = 222
+        versionName = "2.6.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("boolean", "APK_UPDATES_SUPPORTED", "true")
-        buildConfigField("boolean", "PLAY_STORE_RELEASE", "false")
-        buildConfigField("boolean", "LOCAL_APP_LAUNCHER_SUPPORTED", "true")
+        buildConfigField("boolean", "APK_UPDATES_SUPPORTED", (!buildingPlayReleaseBundle).toString())
+        buildConfigField("boolean", "PLAY_STORE_RELEASE", buildingPlayReleaseBundle.toString())
+        buildConfigField("boolean", "LOCAL_APP_LAUNCHER_SUPPORTED", (!buildingPlayReleaseBundle).toString())
 
         ndk {
             // Keep legacy Intel TV devices eligible; App Bundles deliver only the matching ABI.
@@ -96,9 +104,6 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
-            buildConfigField("boolean", "APK_UPDATES_SUPPORTED", (!buildingPlayReleaseBundle).toString())
-            buildConfigField("boolean", "PLAY_STORE_RELEASE", buildingPlayReleaseBundle.toString())
-            buildConfigField("boolean", "LOCAL_APP_LAUNCHER_SUPPORTED", (!buildingPlayReleaseBundle).toString())
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -107,14 +112,18 @@ android {
     }
 
     sourceSets {
-        getByName("debug").manifest.srcFile("src/sideload/AndroidManifest.xml")
-        getByName("release").manifest.srcFile(
-            if (buildingPlayReleaseBundle) {
-                "src/playBundle/AndroidManifest.xml"
-            } else {
-                "src/sideload/AndroidManifest.xml"
-            },
-        )
+        // Both the activity and provider implementation are APK-only.
+        val distributionSource = if (buildingPlayReleaseBundle) "playBundle" else "sideload"
+        listOf("debug", "release").forEach { buildType ->
+            getByName(buildType).apply {
+                manifest.srcFile("src/$distributionSource/AndroidManifest.xml")
+                kotlin.directories.add("src/$distributionSource/java")
+                assets.directories.add("src/$distributionSource/assets")
+            }
+        }
+        if (!buildingPlayReleaseBundle) {
+            getByName("test").kotlin.directories.add("src/testSideload/java")
+        }
     }
 
     buildFeatures {
@@ -148,6 +157,15 @@ android {
     }
 }
 
+// Guard the packaging task too, so abbreviated or custom Gradle tasks cannot emit a sideload AAB.
+if (!buildingPlayReleaseBundle) {
+    tasks.configureEach {
+        if (name.matches(Regex("package(?:Debug|Release)Bundle"))) {
+            doFirst { throw GradleException("Build app bundles with -Pdistribution=play-store.") }
+        }
+    }
+}
+
 // New Android copy stays in the shared English source; Android XML is generated.
 val touchButtonResources = layout.buildDirectory.dir("generated/touchButtonResources")
 val touchButtonEnglishSource = rootProject.file("../locales/en.json")
@@ -159,9 +177,13 @@ val generateTouchButtonResources = tasks.register("generateTouchButtonResources"
         val strings = (source["androidTouchButtons"] as Map<*, *>) +
             (source["androidStreamInput"] as Map<*, *>) +
             (source["androidStreamVideo"] as Map<*, *>) +
-            (source["androidSetup"] as Map<*, *>)
+            (source["androidQueueSelector"] as Map<*, *>) +
+            (source["androidSetup"] as Map<*, *>) +
+            (source["androidGameShortcuts"] as Map<*, *>) +
+            (source["androidBoosteroid"] as Map<*, *>)
         fun xml(value: String) = value.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace("\"", "\\\"").replace("'", "\\'")
+            .replace("\n", "\\n")
         val output = outputs.files.singleFile.resolve("values/touch_buttons.xml")
         output.parentFile.mkdirs()
         output.writeText("<resources>\n" + strings.entries.joinToString("\n") { (key, value) ->
@@ -210,40 +232,41 @@ kotlin {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.08.00"))
-    androidTestImplementation(platform("androidx.compose:compose-bom:2026.08.00"))
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
+    implementation(composeBom)
+    androidTestImplementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.browser:browser:1.10.0")
     // Play App Update still requests Fragment 1.0.0 transitively through Play Services.
-    implementation("androidx.fragment:fragment:1.9.0")
+    implementation("androidx.fragment:fragment:1.9.1")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.core:core:1.19.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.media3:media3-common:1.11.0")
-    implementation("androidx.media3:media3-exoplayer:1.11.0")
-    implementation("androidx.media3:media3-ui:1.11.0")
-    implementation("androidx.work:work-runtime:2.11.2")
+    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.media3:media3-common:1.11.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.work:work-runtime:2.12.0")
 
-    implementation("io.coil-kt.coil3:coil-compose:3.5.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.5.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
 
-    implementation("com.squareup.okhttp3:logging-interceptor:5.5.0")
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.0")
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    implementation("com.squareup.okhttp3:logging-interceptor:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.google.android.play:app-update:2.1.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.mlkit:language-id:17.0.6")
-    // Includes upstream Android AudioRecord restart and stopped-transceiver stats crash fixes.
-    implementation("io.github.webrtc-sdk:android:144.7559.14")
+    // Verify the buildSrc audio and texture transforms when updating WebRTC.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
-    implementation("org.snakeyaml:snakeyaml-engine:3.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    implementation("org.snakeyaml:snakeyaml-engine:3.2")
 
     // Google Cardboard SDK v1.36.0 has NO Maven artifact. The AAR is built by CI from
     // third_party/cardboard and downloaded into app/libs before compilation. An AAR consumed

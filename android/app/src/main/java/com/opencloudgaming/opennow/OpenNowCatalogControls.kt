@@ -39,15 +39,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import com.opencloudgaming.opennow.vr.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,12 +70,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -274,6 +280,7 @@ internal fun FilterMenu(
         )
         if (expanded) {
             AlertDialog(
+                textHandlesScroll = true,
                 onDismissRequest = { expanded = false },
                 title = {
                     Text(
@@ -389,6 +396,7 @@ internal fun CatalogSortFilterMenu(
         )
         if (expanded) {
             AlertDialog(
+                textHandlesScroll = true,
                 onDismissRequest = { expanded = false },
                 title = {
                     Text(
@@ -507,13 +515,15 @@ internal fun PrintedWasteSelector(
     modifier: Modifier = Modifier,
 ) {
     PrintedWasteSelectorContent(state, game, viewModel::dismissPrintedWasteSelector,
-        viewModel::refreshPrintedWasteQueues, viewModel::launchWithPrintedWaste, viewModel::updateSettings, modifier)
+        viewModel::refreshPrintedWasteQueues, viewModel::launchWithPrintedWaste, viewModel::updateSettings, modifier,
+        onUnavailable = { viewModel.onPrintedWasteOptionsExpired(game) })
 }
 
 @Composable
 internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, onDismiss: () -> Unit,
     onRetry: () -> Unit, onLaunch: (String?) -> Unit, onSettingsChange: (AppSettings) -> Unit,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier,
+    onUnavailable: () -> Unit = {}) {
     BackHandler(onBack = onDismiss)
     val queue = state.printedWasteQueue
     var queueTimeMs by remember(queue) { mutableStateOf(queue?.nowEpochMs() ?: 0L) }
@@ -525,29 +535,22 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
             // Wake at the next zone's expiry, so an open selector cannot keep a dead choice.
             val nextExpiry = queue.zones.values
                 .filter { isPrintedWasteQueueFresh(it.LastUpdated, now) }
-                .minOfOrNull { (it.LastUpdated + PRINTEDWASTE_MAX_QUEUE_AGE_SECONDS + 1) * 1000 }
+                .minOfOrNull { printedWasteQueueExpiryMs(it.LastUpdated) }
                 ?: break
             delay((nextExpiry - now).coerceIn(1, 60_000))
         }
     }
-    val zones = remember(state.printedWasteQueue, state.printedWasteMapping, state.printedWastePings, state.regions, queueTimeMs) {
-        queue?.zones.orEmpty()
-            .mapNotNull { (zoneId, zone) ->
-                val routingUrl = selectablePrintedWasteRegionalUrl(zoneId, zone, state.printedWasteMapping, state.regions, queueTimeMs)
-                    ?: return@mapNotNull null
-                PrintedWasteZoneOption(
-                    zoneId = zoneId,
-                    zone = zone,
-                    routingUrl = routingUrl,
-                    pingMs = state.printedWastePings[routingUrl],
-                )
-            }
+    val zones = remember(queue, state.printedWasteMapping, state.printedWastePings, state.regions, queueTimeMs) {
+        printedWasteZoneOptions(queue, state.printedWasteMapping, state.regions, state.printedWastePings, queueTimeMs)
     }
     val autoZone = remember(zones) { recommendedPrintedWasteZone(zones) }
-    // One row per physical location rather than per server id — see PrintedWasteZones.kt.
+    LaunchedEffect(game, state.printedWasteLoading, autoZone == null) {
+        if (!state.printedWasteLoading && autoZone == null) onUnavailable()
+    }
     val regionGroups = remember(zones, state.printedWasteMapping) {
-        val maxPing = zones.mapNotNull { it.pingMs }.maxOrNull()?.coerceAtLeast(1L) ?: 1L
-        val maxQueue = zones.maxOfOrNull { it.zone.QueuePosition }?.coerceAtLeast(1) ?: 1
+        val available = zones.filter { it.routingUrl != null }
+        val maxPing = available.mapNotNull { it.pingMs }.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+        val maxQueue = available.mapNotNull { it.zone?.QueuePosition }.maxOrNull()?.coerceAtLeast(1) ?: 1
         printedWasteRegionGroups(
             printedWasteLocations(zones, state.printedWasteMapping),
             maxPing = maxPing,
@@ -567,12 +570,21 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
     var selectedZoneId by remember(game.id, locations) {
         mutableStateOf<String?>((autoLocation ?: locations.firstOrNull())?.primary?.zoneId)
     }
-    val selectedZone = locations.firstOrNull { it.primary.zoneId == selectedZoneId }?.primary ?: autoZone
+    val selectedZone = locations.firstOrNull { it.primary.zoneId == selectedZoneId }?.primary
     val selectableZones = remember(locations) { locations.map { it.primary } }
     var pendingHigherPingLaunch by remember(game.id) {
-        mutableStateOf<PrintedWasteZoneOption?>(null)
+        mutableStateOf<String?>(null)
     }
     var dismissHigherPingWarning by remember(game.id) { mutableStateOf(false) }
+    fun launchIfAvailable(zoneId: String) {
+        val current = zones.firstOrNull { it.zoneId == zoneId }
+        val url = current?.routingUrl
+        if (url != null) {
+            onLaunch(url)
+        } else {
+            onRetry()
+        }
+    }
     val launchSelectedZone: () -> Unit = {
         selectedZone?.let { zone ->
             if (
@@ -580,11 +592,9 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
                 hasHigherPingThanClosestPrintedWasteZone(zone, selectableZones)
             ) {
                 dismissHigherPingWarning = false
-                pendingHigherPingLaunch = zone
-            } else if (queue != null && isPrintedWasteQueueFresh(zone.zone.LastUpdated, queue.nowEpochMs())) {
-                onLaunch(zone.routingUrl)
+                pendingHigherPingLaunch = zone.zoneId
             } else {
-                onRetry()
+                launchIfAvailable(zone.zoneId)
             }
         }
     }
@@ -640,7 +650,6 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
                             autoLocation = autoLocation,
                             showRecommendedCard = !LocalSpaceUiPresentation.current,
                             onSelectZone = { selectedZoneId = it },
-                            onRetry = onRetry,
                             onDismiss = onDismiss,
                             onDefault = { onLaunch(null) },
                             onLaunch = launchSelectedZone,
@@ -674,7 +683,6 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
                             autoLocation = autoLocation,
                             showRecommendedCard = !LocalSpaceUiPresentation.current,
                             onSelectZone = { selectedZoneId = it },
-                            onRetry = onRetry,
                             onDismiss = onDismiss,
                             onDefault = { onLaunch(null) },
                             onLaunch = launchSelectedZone,
@@ -686,7 +694,7 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
         }
     }
 
-    pendingHigherPingLaunch?.let { zone ->
+    pendingHigherPingLaunch?.let { zoneId ->
         AlertDialog(
             onDismissRequest = {
                 dismissHigherPingWarning = false
@@ -729,7 +737,7 @@ internal fun PrintedWasteSelectorContent(state: OpenNowUiState, game: GameInfo, 
                         }
                         dismissHigherPingWarning = false
                         pendingHigherPingLaunch = null
-                        if (queue != null && isPrintedWasteQueueFresh(zone.zone.LastUpdated, queue.nowEpochMs())) onLaunch(zone.routingUrl) else onRetry()
+                        launchIfAvailable(zoneId)
                     },
                 ) {
                     Text(stringResource(R.string.action_ok))
@@ -780,7 +788,6 @@ private fun PrintedWasteOptionsColumn(
     autoLocation: PrintedWasteLocation?,
     showRecommendedCard: Boolean,
     onSelectZone: (String) -> Unit,
-    onRetry: () -> Unit,
     onDismiss: () -> Unit,
     onDefault: () -> Unit,
     onLaunch: () -> Unit,
@@ -790,7 +797,6 @@ private fun PrintedWasteOptionsColumn(
     val zoneListFocusRequester = remember { FocusRequester() }
     val defaultFocusRequester = remember { FocusRequester() }
     val launchFocusRequester = remember { FocusRequester() }
-    var zoneListFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun selectZoneAt(index: Int) {
         val next = locations.getOrNull(index) ?: return
@@ -805,12 +811,8 @@ private fun PrintedWasteOptionsColumn(
             zoneListState.animateScrollToItem(index + headingsAbove)
         }
     }
-    LaunchedEffect(state.printedWasteLoading, state.printedWasteError, locations.size) {
-        val initialFocusRequester = if (
-            !state.printedWasteLoading &&
-            state.printedWasteError == null &&
-            locations.isNotEmpty()
-        ) {
+    LaunchedEffect(state.printedWasteLoading, autoLocation != null) {
+        val initialFocusRequester = if (!state.printedWasteLoading && autoLocation != null) {
             launchFocusRequester
         } else {
             defaultFocusRequester
@@ -825,18 +827,11 @@ private fun PrintedWasteOptionsColumn(
                     Text(stringResource(R.string.catalog_checking_queues), color = TextMuted)
                 }
             }
-        } else if (state.printedWasteError != null) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(state.printedWasteError, color = Color(0xffff9f9f))
-                    OutlinedButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-                }
-            }
         } else {
-            if (showRecommendedCard) {
-                autoLocation?.let {
-                    RecommendedPrintedWasteCard(it)
-                }
+            if (autoLocation == null) {
+                Text(stringResource(R.string.catalog_queue_use_default), color = TextMuted, style = MaterialTheme.typography.bodySmall)
+            } else if (showRecommendedCard) {
+                RecommendedPrintedWasteCard(autoLocation)
             }
             var listFocused by remember { mutableStateOf(false) }
             LazyColumn(
@@ -871,7 +866,8 @@ private fun PrintedWasteOptionsColumn(
                                         selectZoneAt(selectedIndex + 1)
                                         true
                                     } else {
-                                        runCatching { launchFocusRequester.requestFocus() }.isSuccess
+                                        val action = if (selectedZone == null) defaultFocusRequester else launchFocusRequester
+                                        action.requestFocus()
                                     }
                                 }
                                 else -> false
@@ -880,7 +876,7 @@ private fun PrintedWasteOptionsColumn(
                             false
                         }
                     }
-                    .focusable(),
+                    .focusable(enabled = locations.isNotEmpty()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 regionGroups.forEach { (region, regionLocations) ->
@@ -911,7 +907,13 @@ private fun PrintedWasteOptionsColumn(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (LocalSpaceUiPresentation.current) {
                 SpaceControl(stringResource(R.string.action_cancel), Modifier.weight(1f), minHeight = 52.dp, onClick = onDismiss)
-                SpaceControl(stringResource(R.string.store_selector_default), Modifier.weight(1f).focusRequester(defaultFocusRequester), minHeight = 52.dp, onClick = onDefault)
+                SpaceControl(
+                    stringResource(R.string.store_selector_default),
+                    Modifier.weight(1f).focusRequester(defaultFocusRequester)
+                        .focusProperties { if (!state.printedWasteLoading && locations.isNotEmpty()) up = zoneListFocusRequester },
+                    minHeight = 52.dp,
+                    onClick = onDefault,
+                )
                 SpaceControl(stringResource(R.string.action_launch), Modifier.weight(1f).focusRequester(launchFocusRequester).focusProperties { up = zoneListFocusRequester },
                     filled = true, enabled = !state.printedWasteLoading && selectedZone != null, onClick = onLaunch)
             } else {
@@ -920,7 +922,8 @@ private fun PrintedWasteOptionsColumn(
                 onClick = onDefault,
                 modifier = Modifier
                     .weight(1f)
-                    .focusRequester(defaultFocusRequester),
+                    .focusRequester(defaultFocusRequester)
+                    .focusProperties { if (!state.printedWasteLoading && locations.isNotEmpty()) up = zoneListFocusRequester },
             ) {
                 Text(stringResource(R.string.store_selector_default), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -942,6 +945,7 @@ private fun PrintedWasteOptionsColumn(
 @Composable
 private fun RecommendedPrintedWasteCard(location: PrintedWasteLocation) {
     val zoneOption = location.primary
+    val zone = requireNotNull(zoneOption.zone)
     Surface(
         contentColor = TextPrimary,
         modifier = Modifier.fillMaxWidth(),
@@ -980,8 +984,8 @@ private fun RecommendedPrintedWasteCard(location: PrintedWasteLocation) {
             )
             QueueMetricPill(
                 stringResource(R.string.queue_metric_ahead),
-                zoneOption.zone.QueuePosition.toString(),
-                queueColor(zoneOption.zone.QueuePosition),
+                zone.QueuePosition.toString(),
+                queueColor(zone.QueuePosition),
             )
         }
     }
@@ -997,7 +1001,7 @@ private fun RecommendedPrintedWasteCard(location: PrintedWasteLocation) {
 @Composable
 private fun printedWasteLocationDetail(location: PrintedWasteLocation): String {
     val parts = buildList {
-        add(location.region)
+        if (location.region.isNotBlank()) add(location.region)
         location.gpuTier?.let { add(it.label) }
         if (location.alternateCount > 0) {
             add(pluralStringResource(R.plurals.queue_location_servers, location.alternateCount + 1, location.alternateCount + 1))
@@ -1018,18 +1022,18 @@ private fun PrintedWasteLocationRow(
     val space = LocalSpaceUiPresentation.current
     val motion = if (space) rememberSpaceInteraction(focused) else null
     val zoneOption = location.primary
-    val zone = zoneOption.zone
     val detail = printedWasteLocationDetail(location)
     Box(Modifier.fillMaxWidth()) {
         Surface(
-        contentColor = TextPrimary,
+            contentColor = TextPrimary,
             modifier = Modifier
                 .fillMaxWidth()
                 .then(motion?.modifier ?: Modifier)
                 .then(if (motion != null) Modifier.hoverable(motion.source) else Modifier)
                 .focusProperties { canFocus = false }
-                .then(if (motion != null) Modifier.clickable(interactionSource = motion.source, indication = null, onClick = onClick)
-                    else Modifier.clickable(onClick = onClick)),
+                .then(if (motion != null) Modifier.clickable(
+                    interactionSource = motion.source, indication = null, onClick = onClick,
+                ) else Modifier.clickable(onClick = onClick)),
             shape = RoundedCornerShape(if (space) 4.dp else 12.dp),
             color = if (focused) {
                 Color.White.copy(alpha = 0.16f)
@@ -1105,7 +1109,7 @@ private fun PrintedWasteLocationRow(
 
 @Composable
 private fun PrintedWasteZoneMetrics(zoneOption: PrintedWasteZoneOption) {
-    val zone = zoneOption.zone
+    val zone = requireNotNull(zoneOption.zone)
     QueueMetricPill(
         stringResource(R.string.stream_statusbar_metric_ping),
         zoneOption.pingMs?.let { "$it ms" } ?: "--",
@@ -1162,11 +1166,29 @@ private fun pingColor(pingMs: Long): Color = when {
 }
 
 @Composable
-internal fun ProviderPicker(providers: List<LoginProvider>, selected: LoginProvider, onSelect: (LoginProvider) -> Unit) {
+internal fun ProviderPicker(
+    providers: List<LoginProvider>,
+    selected: LoginProvider,
+    onSelect: (LoginProvider) -> Unit,
+    serviceName: String? = null,
+) {
     var expanded by remember { mutableStateOf(false) }
     BackHandler(enabled = expanded) { expanded = false }
     Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(selected.displayName) }
+        if (serviceName == null) {
+            OutlinedButton(onClick = { expanded = true }) { Text(selected.displayName) }
+        } else {
+            val label = if (selected.code.equals("NVIDIA", ignoreCase = true)) serviceName
+                else "$serviceName · ${selected.displayName}"
+            FilterChip(
+                selected = true,
+                onClick = { expanded = true },
+                label = { Text(label) },
+                trailingIcon = {
+                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+            )
+        }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             providers.forEach { provider ->
                 DropdownMenuItem(
@@ -1217,11 +1239,10 @@ internal fun UrlImage(
         mutableStateOf(if (activeSource == null) UrlImageState.Empty else UrlImageState.Loading)
     }
     val loadingTracker = LocalImageLoadingTracker.current
-    val loading = imageState == UrlImageState.Loading
-    DisposableEffect(loadingTracker, loading) {
-        if (loading) loadingTracker?.invoke(1)
-        onDispose {
-            if (loading) loadingTracker?.invoke(-1)
+    if (imageState == UrlImageState.Loading && loadingTracker != null) {
+        DisposableEffect(loadingTracker) {
+            loadingTracker(1)
+            onDispose { loadingTracker(-1) }
         }
     }
     val imageData = remember(activeSource) { activeSource?.let(::imageDataForSource) }
@@ -1385,6 +1406,7 @@ internal fun OpenNowMark(size: androidx.compose.ui.unit.Dp, modifier: Modifier =
 internal fun OpenNowAppIcon(
     size: androidx.compose.ui.unit.Dp,
     animate: Boolean = false,
+    boosteroid: Boolean = false,
 ) {
     val spin = if (animate) {
         val transition = rememberInfiniteTransition(label = "active-app-icon")
@@ -1414,12 +1436,22 @@ internal fun OpenNowAppIcon(
             scaleY = scaleX
         }
     }
+    val tint = if (boosteroid) Modifier
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val brush = Brush.linearGradient(listOf(Color(0xFF73C5FF), Color(0xFF9562FF)))
+            onDrawWithContent {
+                drawContent()
+                drawRect(brush, blendMode = BlendMode.SrcIn)
+            }
+        } else Modifier
     Image(
-        painter = painterResource(R.drawable.opennow_icon),
+        painter = painterResource(if (boosteroid) R.drawable.opennow_logo_mark else R.drawable.opennow_icon),
         contentDescription = "OpenNOW",
         modifier = Modifier
             .size(size)
-            .then(motionModifier),
+            .then(motionModifier)
+            .then(tint),
         contentScale = ContentScale.Fit,
     )
 }

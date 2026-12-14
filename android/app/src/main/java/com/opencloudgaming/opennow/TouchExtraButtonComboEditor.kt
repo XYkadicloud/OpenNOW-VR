@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -45,6 +45,7 @@ internal fun TouchExtraButtonComboEditor(
     val index = selectedIndex
     if (index == null) {
         AlertDialog(
+            textHandlesScroll = true,
             onDismissRequest = { open = false },
             title = { Text(stringResource(R.string.touch_extra_combo_customize)) },
             text = {
@@ -103,6 +104,7 @@ private fun TouchExtraButtonComboDialog(
         mutableStateOf(touch.extraButtonCombo(index))
     }
     AlertDialog(
+        textHandlesScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_touch_extra_button, index + 1)) },
         text = {

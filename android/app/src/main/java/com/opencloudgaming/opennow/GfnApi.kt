@@ -51,6 +51,7 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.Closeable
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.net.BindException
 import java.net.InetSocketAddress
@@ -275,10 +276,6 @@ private fun cloudMatchPlatformName(identity: CloudMatchClientIdentity, appLaunch
     } else {
         identity.platformName
     }
-
-/** Keep YES allocation aligned with its working native Android streaming path. */
-private fun CloudMatchClientIdentity.requiresNativeSessionTransport(streamingBaseUrl: String?): Boolean =
-    clientType != "BROWSER" && (this == NVIDIA_NATIVE_ANDROID_CLOUD_MATCH_IDENTITY || requiresNativeAllianceCloudMatchTransport(streamingBaseUrl))
 
 internal fun isNvidiaShieldTvDevice(
     androidTvProfile: Boolean,
@@ -521,7 +518,11 @@ private fun monitorSettings(
         put("dpi", if (identity.desktopMonitorDescriptor) 100 else 0)
     }
 
-private fun requestedStreamingFeatures(settings: StreamSettings, profile: StreamRequestProfile): JsonObject =
+private fun requestedStreamingFeatures(
+    settings: StreamSettings,
+    profile: StreamRequestProfile,
+    dlssOverrides: JsonObject? = null,
+): JsonObject =
     buildJsonObject {
         put("reflex", settings.fps >= 120)
         put("bitDepth", profile.bitDepth)
@@ -544,6 +545,7 @@ private fun requestedStreamingFeatures(settings: StreamSettings, profile: Stream
         put("hudStreamingMode", 0)
         put("sdrColorSpace", 2)
         put("hdrColorSpace", if (profile.hdrEnabled) 4 else 0)
+        dlssOverrides?.let { put("dlssOverrides", it) }
         if (settings.experimentalNvst) {
             put("codec", when (settings.codec) {
                 VideoCodec.H264 -> 1
@@ -560,12 +562,12 @@ private fun requestedStreamingFeatures(settings: StreamSettings, profile: Stream
     }
 
 /** CloudMatch's native allocation must agree with the subsequent NVST RTSP handshake. */
-private fun JsonObjectBuilder.putStreamTransportRequest(settings: StreamSettings?, nativeAndroidTransport: Boolean = false) {
+private fun JsonObjectBuilder.putStreamTransportRequest(settings: StreamSettings?) {
     val nvst = settings?.experimentalNvst == true
     if (nvst) put("streamerVersion", "14") else put("streamerVersion", 1)
     put("sdkVersion", if (nvst) "2.0" else "1.0")
     put("enhancedStreamMode", if (nvst) 0 else 1)
-    put("secureRTSPSupported", nvst || nativeAndroidTransport)
+    put("secureRTSPSupported", nvst)
     if (nvst) {
         put("requestedAudioFormat", 0)
         put("transport", JsonNull)
@@ -603,11 +605,8 @@ private fun streamSessionMetadata(
     profile: StreamRequestProfile,
     physicalDisplayResolution: Pair<Int, Int>? = null,
     streamingBaseUrl: String? = null,
-    nativeAndroidTransport: Boolean = false,
 ): JsonArray = buildJsonArray {
-    baseWebRtcSessionMetadata(streamingBaseUrl).forEach { entry ->
-        if ((!settings.experimentalNvst && !nativeAndroidTransport) || entry.jsonObject["key"]?.jsonPrimitive?.content != "GSStreamerType") add(entry)
-    }
+    baseWebRtcSessionMetadata(streamingBaseUrl, nativeTransport = settings.experimentalNvst).forEach(::add)
     val requestedResolution = profile.width to profile.height
     val (physicalWidth, physicalHeight) = physicalDisplayResolution
         ?.takeIf { (width, height) ->
@@ -722,7 +721,7 @@ internal fun buildMinimalClaimRequestBody(
                 controllerCapabilities.supportedControllerTypes.forEach { add(JsonPrimitive(it)) }
             }
             put("clientVersion", "30.0")
-            putStreamTransportRequest(settings, identity.requiresNativeSessionTransport(streamingBaseUrl))
+            putStreamTransportRequest(settings)
             put("deviceHashId", deviceId)
             put("internalTitle", JsonNull)
             put("clientPlatformName", cloudMatchPlatformName(identity, appLaunchMode))
@@ -734,9 +733,9 @@ internal fun buildMinimalClaimRequestBody(
             put(
                 "metaData",
                 if (settings != null && profile != null) {
-                    streamSessionMetadata(settings, profile, physicalDisplayResolution, streamingBaseUrl, identity.requiresNativeSessionTransport(streamingBaseUrl))
+                    streamSessionMetadata(settings, profile, physicalDisplayResolution, streamingBaseUrl)
                 } else {
-                    baseWebRtcSessionMetadata(streamingBaseUrl, identity.requiresNativeSessionTransport(streamingBaseUrl))
+                    baseWebRtcSessionMetadata(streamingBaseUrl)
                 },
             )
             put("surroundAudioInfo", 0)
@@ -966,14 +965,19 @@ internal fun gfnGraphQlAppsFallbackUrl(
         .build()
 }
 
+internal class GfnGraphQlUnauthorizedException : IOException("GeForce NOW GraphQL returned HTTP 401")
+
 private suspend fun OkHttpClient.awaitGfnGraphQlText(request: Request): Pair<Int, String> {
     val primary = awaitText(request)
+    if (primary.first == 401) throw GfnGraphQlUnauthorizedException()
     val fallbackUrl = gfnGraphQlAppsFallbackUrl(
         primaryUrl = request.url,
         statusCode = primary.first,
         responseBody = primary.second,
     ) ?: return primary
-    return awaitText(request.newBuilder().url(fallbackUrl).build())
+    val fallback = awaitText(request.newBuilder().url(fallbackUrl).build())
+    if (fallback.first == 401) throw GfnGraphQlUnauthorizedException()
+    return fallback
 }
 
 private fun bearerAuthorization(token: String): String = "Bearer $token"
@@ -1212,6 +1216,9 @@ class GfnAuthRepository(
     private val http: OkHttpClient = defaultHttpClient(),
 ) {
     private val externalOAuthRedirects = Channel<Map<String, String>>(capacity = 4)
+    private var lastUnauthorizedRefresh: UnauthorizedRefreshAttempt? = null
+
+    private data class UnauthorizedRefreshAttempt(val session: AuthSession, val startedAtMs: Long)
 
     private data class OAuthCallbackServers(
         val port: Int,
@@ -1265,13 +1272,33 @@ class GfnAuthRepository(
         forceRefresh: Boolean = false,
         throwOnRefreshFailure: Boolean = forceRefresh,
         removeExpiredSessionOnFailure: Boolean = true,
+        rejectedSession: AuthSession? = null,
     ): AuthSession? =
         AUTH_RESTORE_MUTEX.withLock {
             authStore.reload()
             val restored = authStore.activeSession() ?: return@withLock null
+            if (rejectedSession != null) {
+                if (!restored.isSameAuthAccount(rejectedSession)) return@withLock null
+                // Another request or WorkManager may have already replaced the rejected token.
+                if (restored.gfnRequestToken() != rejectedSession.gfnRequestToken()) return@withLock restored
+                val now = SystemClock.elapsedRealtime()
+                val last = lastUnauthorizedRefresh
+                if (last != null && last.session.isSameAuthAccount(rejectedSession) &&
+                    last.session.gfnRequestToken() == rejectedSession.gfnRequestToken() && now - last.startedAtMs < 5_000L
+                ) return@withLock null
+                lastUnauthorizedRefresh = UnauthorizedRefreshAttempt(rejectedSession, now)
+            }
             var session = restored
+            var clientTokenFailure: Exception? = null
             if (session.tokens.clientToken.isNullOrBlank() || isNearExpiry(session.tokens.clientTokenExpiresAt, CLIENT_TOKEN_REFRESH_WINDOW_MS)) {
-                val withClientToken = runCatching { ensureClientToken(session.tokens) }.getOrElse { session.tokens }
+                val withClientToken = try {
+                    ensureClientToken(session.tokens)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    clientTokenFailure = error
+                    session.tokens
+                }
                 if (withClientToken != session.tokens) {
                     val updatedSession = session.copy(tokens = withClientToken)
                     if (!authStore.updateSessionIfUnchanged(session, updatedSession)) {
@@ -1281,11 +1308,13 @@ class GfnAuthRepository(
                 }
             }
 
-            val refreshed = if (forceRefresh || isNearExpiry(session.tokens.expiresAt, TOKEN_REFRESH_WINDOW_MS)) {
+            val refreshed = if (rejectedSession != null || forceRefresh || isNearExpiry(session.tokens.expiresAt, TOKEN_REFRESH_WINDOW_MS)) {
                 refreshSession(
                     session = session,
-                    forceRefresh = forceRefresh || throwOnRefreshFailure,
+                    forceRefresh = rejectedSession != null || forceRefresh || throwOnRefreshFailure,
                     removeExpiredSessionOnFailure = removeExpiredSessionOnFailure,
+                    clientTokenFailure = clientTokenFailure,
+                    discardRejectedIdToken = rejectedSession != null,
                 )
             } else {
                 session
@@ -1408,9 +1437,14 @@ class GfnAuthRepository(
         session: AuthSession,
         forceRefresh: Boolean,
         removeExpiredSessionOnFailure: Boolean,
+        clientTokenFailure: Exception?,
+        discardRejectedIdToken: Boolean,
     ): AuthSession {
-        val tokens = session.tokens
+        // A response that only rotates the access token must not keep a rejected ID token as
+        // the preferred credential. Preserve the saved snapshot if the refresh itself fails.
+        val tokens = if (discardRejectedIdToken) session.tokens.copy(idToken = null) else session.tokens
         val refreshErrors = mutableListOf<String>()
+        val refreshFailures = mutableListOf<Exception>().apply { clientTokenFailure?.let(::add) }
         val refreshClientIds = authenticationRefreshClientIds(
             savedClientId = tokens.authClientId,
             browserClientId = CLIENT_ID,
@@ -1429,6 +1463,7 @@ class GfnAuthRepository(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    refreshFailures += error
                     refreshErrors += "client_token(${authClientLabel(clientId)}): ${error.message ?: "Unknown refresh error"}"
                 }
             }
@@ -1443,16 +1478,17 @@ class GfnAuthRepository(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    refreshFailures += error
                     refreshErrors += "refresh_token(${authClientLabel(clientId)}): ${error.message ?: "Unknown refresh error"}"
                 }
             }
         }
 
         val hasRefreshMechanism = !tokens.clientToken.isNullOrBlank() || !tokens.refreshToken.isNullOrBlank()
-        if (!hasRefreshMechanism) {
+        if (!hasRefreshMechanism && clientTokenFailure == null) {
             if (isExpired(tokens.expiresAt)) {
                 if (removeExpiredSessionOnFailure) {
-                    authStore.removeSession(session.user.userId)
+                    authStore.removeSessionIfUnchanged(session)
                 }
                 error("Saved session expired and has no refresh mechanism. Please log in again.")
             }
@@ -1460,11 +1496,14 @@ class GfnAuthRepository(
         }
 
         if (isExpired(tokens.expiresAt)) {
-            if (removeExpiredSessionOnFailure) {
-                authStore.removeSession(session.user.userId)
+            if (refreshCredentialsRejected(refreshFailures)) {
+                if (removeExpiredSessionOnFailure) authStore.removeSessionIfUnchanged(session)
+                error("Saved sign-in was rejected. Please log in again.")
             }
-            val detail = refreshErrors.takeIf { it.isNotEmpty() }?.joinToString(" | ")
-            error("Token refresh failed and the saved session expired. Please log in again.${detail?.let { " $it" }.orEmpty()}")
+            throw java.io.IOException(
+                "Could not refresh sign-in. Your saved account has been kept. Check your connection and try again.",
+                refreshFailures.lastOrNull(),
+            )
         }
 
         if (forceRefresh && refreshErrors.isNotEmpty()) {
@@ -1486,8 +1525,7 @@ class GfnAuthRepository(
             .post(body)
             .build()
         val (code, text) = http.awaitText(request)
-        check(code in 200..299) { "Client-token refresh failed ($code): ${text.take(400)}" }
-        return OpenNowJson.parseToJsonElement(text).jsonObject
+        return authRefreshResponse(code, text)
     }
 
     private suspend fun refreshAuthTokens(refresh: String, base: AuthTokens, authClientId: String): AuthTokens {
@@ -1502,8 +1540,7 @@ class GfnAuthRepository(
             .post(body)
             .build()
         val (code, text) = http.awaitText(request)
-        check(code in 200..299) { "Token refresh failed ($code): ${text.take(400)}" }
-        val root = OpenNowJson.parseToJsonElement(text).jsonObject
+        val root = authRefreshResponse(code, text)
         return AuthTokens(
             accessToken = requireNotNull(root.string("access_token")) { "Missing access token" },
             refreshToken = root.string("refresh_token") ?: refresh,
@@ -1939,7 +1976,8 @@ internal fun catalogScreenshotUrls(images: JsonObject?): List<String> =
         .orEmpty()
 
 internal fun catalogGameDescription(app: JsonObject): String? =
-    app.string("description") ?: app.string("shortDescription")
+    app.string("description")?.takeIf { it.isNotBlank() }
+        ?: app.string("shortDescription")?.takeIf { it.isNotBlank() }
 
 internal fun gameStoreFromVariant(variant: JsonObject, publisherNameFallback: String? = null): String {
     variant.string("appStore")?.trim()
@@ -2205,6 +2243,7 @@ class GfnCatalogRepository(
         filterIds: List<String> = emptyList(),
         maxPages: Int = MAX_CATALOG_PAGES,
         includeSupplementalPublicVariants: Boolean = true,
+        onFirstPage: ((CatalogBrowseResult) -> Unit)? = null,
     ): CatalogBrowseResult {
         val vpcId = getVpcId(token, providerStreamingBaseUrl)
         val definitions = fetchFilterAndSortDefinitions(token)
@@ -2215,6 +2254,22 @@ class GfnCatalogRepository(
                 acc.putAll(obj)
                 acc
             }
+        fun browseResult(page: CatalogAppsPage, games: List<GameInfo>): CatalogBrowseResult {
+            val ordered = applyCatalogSortGuarantees(games, selectedSort.id)
+            return CatalogBrowseResult(
+                games = ordered,
+                numberReturned = page.numberReturned,
+                numberSupported = max(page.numberSupported, ordered.size),
+                totalCount = max(page.totalCount, ordered.size),
+                hasNextPage = page.hasNextPage,
+                endCursor = page.endCursor?.takeIf { it.isNotBlank() },
+                searchQuery = searchQuery,
+                selectedSortId = selectedSort.id,
+                selectedFilterIds = selectedFilters,
+                filterGroups = definitions.filterGroups,
+                sortOptions = definitions.sortOptions,
+            )
+        }
         val page = fetchCatalogAppsPages(
             token = token,
             vpcId = vpcId,
@@ -2223,29 +2278,19 @@ class GfnCatalogRepository(
             fetchCount = DEFAULT_CATALOG_FETCH_COUNT,
             filters = JsonObject(filters),
             maxPages = maxPages,
+            onFirstPage = onFirstPage?.let { publish ->
+                { firstPage -> publish(browseResult(firstPage, dedupeGames(firstPage.games))) }
+            },
         )
         val publicGames = if (includeSupplementalPublicVariants) fetchPublicGames() else emptyList()
-        val games = dedupeGames(page.apps.map(::appToGame))
+        val games = dedupeGames(page.games)
         val withSearchFallbacks = if (searchQuery.isBlank() || publicGames.isEmpty()) {
             games
         } else {
             dedupeGames(games + publicGames.filter { it.matchesSearch(searchQuery) })
         }
         val merged = if (publicGames.isEmpty()) withSearchFallbacks else mergePublicGameVariants(withSearchFallbacks, publicGames)
-        val ordered = applyCatalogSortGuarantees(merged, selectedSort.id)
-        return CatalogBrowseResult(
-            games = ordered,
-            numberReturned = page.numberReturned,
-            numberSupported = max(page.numberSupported, ordered.size),
-            totalCount = max(page.totalCount, ordered.size),
-            hasNextPage = page.hasNextPage,
-            endCursor = page.endCursor?.takeIf { it.isNotBlank() },
-            searchQuery = searchQuery,
-            selectedSortId = selectedSort.id,
-            selectedFilterIds = selectedFilters,
-            filterGroups = definitions.filterGroups,
-            sortOptions = definitions.sortOptions,
-        )
+        return browseResult(page, merged)
     }
 
     private suspend fun fetchCatalogAppsPages(
@@ -2256,14 +2301,18 @@ class GfnCatalogRepository(
         fetchCount: Int,
         filters: JsonObject,
         maxPages: Int,
+        onFirstPage: ((CatalogAppsPage) -> Unit)?,
     ): CatalogAppsPage {
-        val collectedApps = mutableListOf<JsonObject>()
+        val games = mutableListOf<GameInfo>()
         var numberReturned = 0
         var numberSupported = 0
         var totalCount = 0
         var hasNextPage = false
         var endCursor: String? = null
         var cursor = ""
+        fun result(games: List<GameInfo>) = CatalogAppsPage(
+            games, numberReturned, numberSupported, totalCount, hasNextPage, endCursor,
+        )
         for (page in 0 until maxPages.coerceIn(1, MAX_CATALOG_REQUEST_PAGES)) {
             val payload = postGraphQlWithAppStoreFallback(
                 query = { includeAppStore -> catalogQuery(searchQuery.isNotBlank(), includeAppStore) },
@@ -2279,24 +2328,18 @@ class GfnCatalogRepository(
                 token = token,
             )
             val apps = payload.obj("data")?.obj("apps")
-            val items = apps?.arr("items")?.mapNotNull { it.asObject() }.orEmpty()
-            collectedApps += items
+            val items = apps?.arr("items")?.mapNotNull { it.asObject()?.let(::appToGame) }.orEmpty()
+            games += items
             numberReturned += apps?.int("numberReturned") ?: items.size
             numberSupported = apps?.int("numberSupported") ?: numberSupported
             totalCount = apps?.obj("pageInfo")?.int("totalCount") ?: totalCount
             hasNextPage = apps?.obj("pageInfo")?.boolean("hasNextPage") ?: false
             endCursor = apps?.obj("pageInfo")?.string("endCursor")
+            if (page == 0 && items.isNotEmpty()) onFirstPage?.invoke(result(items))
             if (!hasNextPage || endCursor.isNullOrBlank()) break
             cursor = endCursor.orEmpty()
         }
-        return CatalogAppsPage(
-            apps = collectedApps,
-            numberReturned = numberReturned,
-            numberSupported = numberSupported,
-            totalCount = totalCount,
-            hasNextPage = hasNextPage,
-            endCursor = endCursor,
-        )
+        return result(games)
     }
 
     suspend fun fetchPublicGames(): List<GameInfo> = publicGamesMutex.withLock {
@@ -2470,7 +2513,7 @@ class GfnCatalogRepository(
             .url(url)
             .headers(desktopGraphQlHeaders(token).newBuilder().set("Content-Type", "application/graphql").build())
             .build()
-        val (code, text) = http.awaitText(request)
+        val (code, text) = http.awaitGfnGraphQlText(request)
         if (code !in 200..299) return emptyList()
         return OpenNowJson.parseToJsonElement(text).jsonObject.checkGraphQlErrors("App metadata")
             .obj("data")?.obj("apps")?.arr("items")?.mapNotNull { it.asObject() }.orEmpty()
@@ -2745,7 +2788,7 @@ class GfnCatalogRepository(
     )
 
     private data class CatalogAppsPage(
-        val apps: List<JsonObject>,
+        val games: List<GameInfo>,
         val numberReturned: Int,
         val numberSupported: Int,
         val totalCount: Int,
@@ -2821,6 +2864,7 @@ class GfnSubscriptionRepository(
             isUnlimited = data.string("subType") == "UNLIMITED",
             storageAddon = storageAddon,
             entitledResolutions = resolutions,
+            dlssOverrideEntitlements = DlssOverrideEntitlements.fromSubscription(data),
         )
     }
 
@@ -3060,9 +3104,7 @@ class PrintedWasteRepository(
                 Region = region,
                 eta = zone.long("eta"),
             )
-        }.toMap().also {
-            check(it.isNotEmpty()) { "PrintedWaste queue returned no usable zones" }
-        }
+        }.toMap()
         return printedWasteQueueSnapshot(zones, response.headers, response.receivedWallTimeMs, response.receivedElapsedMs)
     }
 
@@ -3158,6 +3200,7 @@ class GfnSessionRepository(
         // Decided here and never again: the host provisions its virtual input devices from this,
         // so a session created without it cannot be given a touchscreen later.
         appLaunchMode: Int = GfnAppLaunchMode.GAMEPAD_FRIENDLY,
+        dlssOverrides: JsonObject? = null,
     ): SessionInfo {
         require(appId.all(Char::isDigit)) { "Invalid launch appId '$appId'." }
         val clientId = UUID.randomUUID().toString()
@@ -3172,6 +3215,7 @@ class GfnSessionRepository(
             physicalDisplayResolution = physicalDisplayResolutionProvider(),
             streamingBaseUrl = base,
             appLaunchMode = appLaunchMode,
+            dlssOverrides = dlssOverrides,
         )
         val url = cloudMatchSessionRequestUrl(base, settings)
         val host = Uri.parse(base).host.orEmpty()
@@ -3516,6 +3560,7 @@ class GfnSessionRepository(
         physicalDisplayResolution: Pair<Int, Int>?,
         streamingBaseUrl: String?,
         appLaunchMode: Int,
+        dlssOverrides: JsonObject?,
     ): JsonObject {
         val identity = cloudMatchClientIdentity(
             streamingBaseUrl = streamingBaseUrl,
@@ -3542,14 +3587,14 @@ class GfnSessionRepository(
                 put("clientIdentification", "GFN-PC")
                 put("deviceHashId", deviceId)
                 put("clientVersion", "30.0")
-                putStreamTransportRequest(settings, identity.requiresNativeSessionTransport(streamingBaseUrl))
+                putStreamTransportRequest(settings)
                 put("clientPlatformName", cloudMatchPlatformName(identity, appLaunchMode))
                 putJsonArray("clientRequestMonitorSettings") {
                     add(monitorSettings(profile, settings.fps, identity))
                 }
                 put("useOps", true)
                 put("audioMode", 2)
-                put("metaData", streamSessionMetadata(settings, profile, physicalDisplayResolution, streamingBaseUrl, identity.requiresNativeSessionTransport(streamingBaseUrl)))
+                put("metaData", streamSessionMetadata(settings, profile, physicalDisplayResolution, streamingBaseUrl))
                 put("sdrHdrMode", if (profile.hdrEnabled) 1 else 0)
                 put("clientDisplayHdrCapabilities", if (profile.hdrEnabled) hdrCapabilitiesJson() else JsonNull)
                 put("surroundAudioInfo", 0)
@@ -3560,7 +3605,7 @@ class GfnSessionRepository(
                 put("accountLinked", accountLinked)
                 put("enablePersistingInGameSettings", identity.persistGameSettings)
                 put("userAge", 26)
-                put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile))
+                put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile, dlssOverrides))
             }
         }
     }

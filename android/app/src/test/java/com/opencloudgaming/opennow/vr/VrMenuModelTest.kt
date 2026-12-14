@@ -8,9 +8,8 @@ class VrMenuModelTest {
 
     @Test
     fun exposesAllRowsWithUniqueIds() {
-        // 23 baseline + 5 passthrough rows + 1 layout-mode row + 4 camera-control rows
-        // (resolution / fps / rotation / mirror) + 1 head-lock row = 34.
-        assertEquals(34, VrMenuModel.items.size)
+        assertEquals(35, VrMenuModel.items.size)
+        assertEquals(VrMenuItemId.STREAM_CONTROLS, VrMenuModel.itemsFor(VrMenuModel.pages.last()).first().id)
         assertEquals(VrMenuModel.items.size, VrMenuModel.items.map { it.id }.toSet().size)
         assertEquals(VrMenuItemId.SCREEN_SCALE, VrMenuModel.items.first().id)
         assertEquals(VrMenuItemId.EXIT_VR, VrMenuModel.items.last().id)

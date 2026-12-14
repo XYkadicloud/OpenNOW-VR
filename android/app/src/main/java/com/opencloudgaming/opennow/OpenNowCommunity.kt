@@ -13,7 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +53,7 @@ internal fun DiscordCommunityLink(
     var rememberAgreement by rememberSaveable { mutableStateOf(false) }
     if (showRules) {
         AlertDialog(
+            textHandlesScroll = true,
             onDismissRequest = { showRules = false },
             title = { Text(stringResource(R.string.discord_community_title)) },
             text = {

@@ -1,7 +1,9 @@
 package com.opencloudgaming.opennow
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,7 +23,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +35,76 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.opencloudgaming.opennow.vr.LocalVrLayoutEditor
+import com.opencloudgaming.opennow.vr.VrLayoutEditor
+import com.opencloudgaming.opennow.vr.VrLayoutEditorBar
+import com.opencloudgaming.opennow.vr.withVrControlSize
+
+@Composable
+internal fun StreamTouchLayoutOverlay(
+    client: TouchOverlayInput,
+    mouseOutput: TouchMouseOutput,
+    touch: AndroidTouchSettings,
+    gameKey: String?,
+    layoutId: String?,
+    viewModel: OpenNowViewModel,
+    onButtonTone: () -> Unit,
+    layoutEditing: Boolean,
+    inputEnabled: Boolean,
+    inputResetKey: Any = Unit,
+    controlsHidden: Boolean = false,
+    onVrEditorDone: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    // The editor's pending offsets belong to the layout that was open when the drag started.
+    key(gameKey, layoutId) {
+        val editor = if (layoutEditing && onVrEditorDone != null) remember { VrLayoutEditor() } else null
+        CompositionLocalProvider(LocalVrLayoutEditor provides editor) {
+            TouchOverlay(
+                client = client,
+                mouseOutput = mouseOutput,
+                touch = touch,
+                onButtonTone = onButtonTone,
+                layoutEditing = layoutEditing,
+                onSaveAllOffsets = { offsets ->
+                    viewModel.updateTouchLayout(gameKey, layoutId) { it.copy(offsets = it.offsets + offsets) }
+                },
+                onButtonAppearanceChange = { button, appearance ->
+                    viewModel.updateTouchLayout(gameKey, layoutId) { it.withButtonAppearance(button, appearance) }
+                },
+                onKeyboardButtonAdd = { actionId ->
+                    newKeyboardOverlayButton(actionId)?.let { button ->
+                        viewModel.updateTouchLayout(gameKey, layoutId) { it.withKeyboardButtonAdded(button) }
+                    }
+                },
+                onKeyboardButtonRemove = { buttonId ->
+                    viewModel.updateTouchLayout(gameKey, layoutId) { it.withKeyboardButtonRemoved(buttonId) }
+                },
+                onKeyboardStickVisibleChange = { visible ->
+                    viewModel.updateTouchLayout(gameKey, layoutId) { it.withControlVisible(TouchControlGroup.LeftStick, visible) }
+                },
+                onKeyboardStickScaleChange = { scale ->
+                    viewModel.updateTouchLayout(gameKey, layoutId) { it.copy(leftStickScale = scale) }
+                },
+                inputEnabled = inputEnabled,
+                inputResetKey = inputResetKey,
+                controlsHidden = controlsHidden,
+                modifier = modifier,
+            )
+            if (editor != null && onVrEditorDone != null) {
+                Box(modifier.fillMaxSize()) {
+                    VrLayoutEditorBar(
+                        editor = editor,
+                        onDone = onVrEditorDone,
+                        onResize = { id, delta ->
+                            viewModel.updateTouchLayout(gameKey, layoutId) { it.withVrControlSize(id, delta) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** Editor chrome can be moved away from any control, including controls in the middle. */
 @Composable

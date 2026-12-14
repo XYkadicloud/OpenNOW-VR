@@ -10,7 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.opencloudgaming.opennow.vr.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 /** Reserve space for actions first; editors scroll within the remaining window height. */

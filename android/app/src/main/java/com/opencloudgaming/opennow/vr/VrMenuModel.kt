@@ -40,6 +40,7 @@ enum class VrMenuItemId {
     PASSTHROUGH_MIRROR,
     PASSTHROUGH_HEAD_LOCKED,
     // 快捷
+    STREAM_CONTROLS,
     SCAN_QR,
     RESET_DEFAULTS,
     EXIT_VR,
@@ -72,7 +73,7 @@ object VrMenuModel {
         VrMenuPage("view", "观看", "视角模式、头部追踪与辅助线"),
         VrMenuPage("input", "操作", "手柄与菜单响应"),
         VrMenuPage("env", "环境", "360° 背景与摄像头透视"),
-        VrMenuPage("quick", "快捷", "校准、恢复默认与退出"),
+        VrMenuPage("quick", "快捷", "串流控制、校准、恢复默认与退出"),
     )
 
     /**
@@ -135,14 +136,15 @@ object VrMenuModel {
         VrMenuItem(VrMenuItemId.PASSTHROUGH_ROTATION, "透视画面旋转", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_MIRROR, "透视左右镜像", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_HEAD_LOCKED, "透视钉在眼前", VrMenuItemKind.TOGGLE),
-        // 快捷 (31..33)
+        // 快捷 (31..34)
+        VrMenuItem(VrMenuItemId.STREAM_CONTROLS, "串流控制", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.SCAN_QR, "纸盒扫码校准", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.RESET_DEFAULTS, "恢复默认", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.EXIT_VR, "退出 VR", VrMenuItemKind.ACTION),
     )
 
     /** Index range of each page inside [items]. Verified at class-init so a bad split fails fast. */
-    private val pageRanges: List<IntRange> = listOf(0..9, 10..14, 15..17, 18..30, 31..33)
+    private val pageRanges: List<IntRange> = listOf(0..9, 10..14, 15..17, 18..30, 31..34)
 
     init {
         require(pageRanges.size == pages.size) { "page count mismatch" }
@@ -306,6 +308,11 @@ object VrMenuModel {
         VrMenuItemId.PASSTHROUGH_HEAD_LOCKED ->
             if (settings.passthroughHeadLocked) "钉在眼前（旧行为）" else "跟随幕布（默认·不晕）"
         VrMenuItemId.RECENTER -> "按 A 执行"
+        VrMenuItemId.STREAM_CONTROLS -> when (VrSession.content.value) {
+            VrContent.GAME -> "按 A 打开"
+            VrContent.GAME_UI -> "请先关闭弹窗"
+            VrContent.APP -> "串流时可用"
+        }
         VrMenuItemId.SCAN_QR -> "按 A 执行"
         VrMenuItemId.RESET_DEFAULTS -> "按 A 执行"
         VrMenuItemId.EXIT_VR -> "按 A 执行"

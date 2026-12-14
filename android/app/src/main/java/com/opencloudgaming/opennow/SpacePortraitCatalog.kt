@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -74,7 +74,7 @@ internal fun SpacePortraitCatalog(
                 }
             }
         }
-        items(games, key = { it.id }) { game ->
+        gridItems(games, key = { it.id }, contentType = { "space-portrait-game" }) { game ->
             SpaceGameTile(game, selectedGame?.id == game.id, compact = false, reduceMotion = reduceMotion,
                 showPremiumMarker = state.settings.showPremiumMarker,
                 modifier = Modifier.fillMaxWidth().then(

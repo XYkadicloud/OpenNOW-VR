@@ -39,10 +39,13 @@ import com.google.cardboard.sdk.CardboardView
  * events (never in the per-frame loop), so they cost nothing on a low-end device. Filter with
  * `logcat -s VrSession,VrModeHost,VrTheaterView,VrTheaterRenderer`.
  */
-class VrTheaterView(context: Context) : CardboardView(context) {
+class VrTheaterView internal constructor(context: Context, frames: VrFrames) : CardboardView(context) {
     companion object { private const val TAG = "VrTheaterView" }
 
-    private val theaterRenderer = VrTheaterRenderer(context)
+    private val theaterRenderer = VrTheaterRenderer(context, frames)
+    private var resumed = false
+    private var running = false
+    private var released = false
 
     init {
         Log.d(TAG, "init: constructing VrTheaterView; childCount=$childCount")
@@ -54,6 +57,8 @@ class VrTheaterView(context: Context) : CardboardView(context) {
         // a surface re-creation that left the GL layer transparent on low-end devices, so we call it
         // exactly ONCE and never again. The glView SurfaceView child is added by CardboardView's own
         // constructor, so it is already present here and its surface does not yet exist.
+        isFocusable = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         promoteGlSurface()
         setRenderer(theaterRenderer)
         // Headset use has no touch input to reset the screen-off timer.
@@ -72,15 +77,17 @@ class VrTheaterView(context: Context) : CardboardView(context) {
         for (index in 0 until childCount) {
             val child = getChildAt(index)
             if (child is SurfaceView) {
+                child.isFocusable = false
+                child.isFocusableInTouchMode = false
                 child.setZOrderOnTop(true)
                 Log.d(TAG, "promoteGlSurface: setZOrderOnTop(true) on SurfaceView child #$index (${child.javaClass.simpleName})")
             }
         }
     }
 
-    /** Recenter head tracking: current head orientation becomes the new "forward". */
+    /** The renderer captures a complete sensor sample on the next valid GL frame. */
     fun recenter() {
-        theaterRenderer.recenter()
+        theaterRenderer.requestRecenter()
     }
 
     fun applySettings(value: VrSettings) {
@@ -108,31 +115,45 @@ class VrTheaterView(context: Context) : CardboardView(context) {
         Log.d(TAG, "hideTouchOverlay: childCount=$childCount hiddenNonSurface=$hidden")
     }
 
-    fun start() {
-        Log.d(TAG, "start: onResume()")
-        onResume()
-    }
-
-    fun stop() {
-        Log.d(TAG, "stop: onPause()")
-        onPause()
+    fun setResumed(value: Boolean) {
+        resumed = value
+        if (released || !isAttachedToWindow || running == value) return
+        running = value
+        if (value) {
+            queueEvent { theaterRenderer.onHostResumed() }
+            onResume()
+        } else {
+            queueEvent { theaterRenderer.onHostPaused() }
+            onPause()
+        }
     }
 
     fun release() {
-        Log.d(TAG, "release: onDestroy()")
+        if (released) return
+        released = true
+        shutdownCalled()
+        if (isGlViewAttached) {
+            queueEvent { theaterRenderer.onRendererShutdown() }
+            // onPause synchronizes with the GL thread before the SDK frees its tracker.
+            onPause()
+        }
+        if (!isGlViewAttached) theaterRenderer.releaseDetachedResources()
+        running = false
         onDestroy()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        Log.d(TAG, "onAttachedToWindow: childCount=$childCount width=$width height=$height")
-        // setStereoRenderMode(true) re-shows the SDK overlay, so re-hide it on every attach.
         hideTouchOverlay()
+        setResumed(resumed)
     }
 
     override fun onDetachedFromWindow() {
-        Log.d(TAG, "onDetachedFromWindow")
-        VrVideoSurfaceRegistry.clear()
+        // Child GLSurfaceView may have joined its GL thread before the parent detaches.
         super.onDetachedFromWindow()
+        if (running && !released) {
+            running = false
+            theaterRenderer.onHostPaused()
+        }
     }
 }

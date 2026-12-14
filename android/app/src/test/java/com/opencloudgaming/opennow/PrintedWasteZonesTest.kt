@@ -32,6 +32,76 @@ class PrintedWasteZonesTest {
     }
 
     @Test
+    fun noLocationsAreShownWhenQueueIsEmptyOrFails() {
+        val now = 1_793_190_000_000L
+        val mapping = mapOf(
+            "NP-LAX-01" to entry("Southern California", "US Southwest"),
+            "NP-LAX-02" to entry("Southern California", "US Southwest").copy(nuked = true),
+            "NPA-LON-01" to entry("London", "EU West"),
+        )
+        for (queue in listOf(null, PrintedWasteQueueSnapshot(emptyMap(), now, 0L))) {
+            val options = printedWasteZoneOptions(queue, mapping, emptyList(), emptyMap(), now)
+            assertEquals(
+                mapOf(
+                    "NP-LAX-01" to PrintedWasteUnavailableReason.MissingQueueData,
+                    "NP-LAX-02" to PrintedWasteUnavailableReason.MarkedUnavailable,
+                ),
+                options.associate { it.zoneId to it.unavailableReason },
+            )
+            assertTrue(printedWasteLocations(options, mapping).isEmpty())
+            assertTrue(options.all { it.routingUrl == null })
+            assertNull(recommendedPrintedWasteZone(options))
+        }
+        assertTrue(printedWasteZoneOptions(null, emptyMap(), emptyList(), emptyMap(), now).isEmpty())
+    }
+
+    @Test
+    fun unavailableServersAreHiddenAndExcludedFromTheirLocationCapacity() {
+        val now = 1_793_190_000_000L
+        val fresh = PrintedWasteZone(QueuePosition = 2, LastUpdated = now / 1000, Region = "US")
+        val queue = PrintedWasteQueueSnapshot(
+            mapOf(
+                "NP-LAX-01" to fresh,
+                "NP-LAX-02" to fresh.copy(LastUpdated = fresh.LastUpdated - 1801),
+                "NP-LAX-03" to fresh.copy(LastUpdated = fresh.LastUpdated + 3600),
+                "NP-LAX-04" to fresh,
+                "NP-LAX-05" to fresh,
+                "NP-LAX-06" to fresh,
+            ),
+            now,
+            0L,
+        )
+        val california = entry("Southern California", "US Southwest")
+        val mapping = mapOf(
+            "NP-LAX-01" to california,
+            "NP-LAX-02" to california,
+            "NP-LAX-03" to california,
+            "NP-LAX-05" to entry("Texas", "US Central"),
+            "NP-LAX-06" to california.copy(nuked = true, is5080Server = true),
+        )
+        val url = "https://us-california-south.cloudmatchbeta.nvidiagrid.net/"
+        val regions = listOf(StreamRegion("Southern California", url))
+        val options = printedWasteZoneOptions(queue, mapping, regions, emptyMap(), now)
+        assertEquals(
+            mapOf(
+                "NP-LAX-01" to null,
+                "NP-LAX-02" to PrintedWasteUnavailableReason.StaleQueueData,
+                "NP-LAX-03" to PrintedWasteUnavailableReason.InvalidQueueTime,
+                "NP-LAX-04" to PrintedWasteUnavailableReason.MissingServerMapping,
+                "NP-LAX-05" to PrintedWasteUnavailableReason.MissingRegionalRoute,
+                "NP-LAX-06" to PrintedWasteUnavailableReason.MarkedUnavailable,
+            ),
+            options.associate { it.zoneId to it.unavailableReason },
+        )
+        val location = printedWasteLocations(options, mapping).single()
+        assertEquals("NP-LAX-01", location.primary.zoneId)
+        assertEquals(0, location.alternateCount)
+        assertNull(location.gpuTier)
+        assertEquals(url, options.single { it.routingUrl != null }.routingUrl)
+        assertEquals("NP-LAX-01", recommendedPrintedWasteZone(options)?.zoneId)
+    }
+
+    @Test
     fun selectedZonesRouteThroughAdvertisedRegions() {
         val mapping = mapOf(
             "NP-SJC6-06" to entry("Northern California", "US West"),
@@ -46,16 +116,25 @@ class PrintedWasteZonesTest {
         )
 
         assertEquals(
-            "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
-            printedWasteRegionalUrl("NP-SJC6-06", mapping, regions),
+            listOf("https://us-california-north.cloudmatchbeta.nvidiagrid.net/"),
+            printedWasteRegionalUrls("NP-SJC6-06", mapping, regions),
         )
+        val firstUkRoute = "https://eu-united-kingdom-1.cloudmatchbeta.nvidiagrid.net/"
+        val secondUkRoute = "https://eu-united-kingdom-2.cloudmatchbeta.nvidiagrid.net/"
         assertEquals(
-            "https://eu-united-kingdom-1.cloudmatchbeta.nvidiagrid.net/",
-            printedWasteRegionalUrl("NP-LON-08", mapping, regions),
+            listOf(firstUkRoute, secondUkRoute),
+            printedWasteRegionalUrls("NP-LON-08", mapping, regions),
         )
-        assertEquals("https://ap-india.cloudmatchbeta.nvidiagrid.net/", printedWasteRegionalUrl("NP-BOM-01", mapping, regions))
-        assertNull(printedWasteRegionalUrl("NP-UNKNOWN-01", mapping, regions))
-        assertNull(printedWasteRegionalUrl("NP-SJC6-06", mapping, listOf(StreamRegion("Northern California (USA)", "https://example.com"))))
+        assertEquals(listOf("https://ap-india.cloudmatchbeta.nvidiagrid.net/"), printedWasteRegionalUrls("NP-BOM-01", mapping, regions))
+        assertTrue(printedWasteRegionalUrls("NP-UNKNOWN-01", mapping, regions).isEmpty())
+        assertTrue(printedWasteRegionalUrls("NP-SJC6-06", mapping,
+            listOf(StreamRegion("Northern California (USA)", "https://example.com"))).isEmpty())
+
+        val now = 1_793_190_000_000L
+        val queue = PrintedWasteQueueSnapshot(mapOf("NP-LON-08" to PrintedWasteZone(0, now / 1000, "EU")), now, 0)
+        val pings = mapOf(firstUkRoute to null, secondUkRoute to 15L)
+        val options = printedWasteZoneOptions(queue, mapping, regions, pings, now)
+        assertEquals(secondUkRoute, recommendedPrintedWasteZone(options)?.routingUrl)
     }
 
     @Test

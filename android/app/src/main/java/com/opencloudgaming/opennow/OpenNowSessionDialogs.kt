@@ -37,7 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -73,7 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.opencloudgaming.opennow.vr.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
 import com.opencloudgaming.opennow.ui.theme.OpenNowPalette
@@ -99,6 +99,7 @@ internal fun SessionReportDialog(
     val landscapeLayout = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     var dontShowAgain by rememberSaveable(report.gameTitle, report.durationSeconds) { mutableStateOf(false) }
     AlertDialog(
+        textHandlesScroll = true,
         onDismissRequest = { onDismiss(dontShowAgain) },
         modifier = if (landscapeLayout) {
             Modifier.widthIn(max = 960.dp).fillMaxWidth(0.94f)

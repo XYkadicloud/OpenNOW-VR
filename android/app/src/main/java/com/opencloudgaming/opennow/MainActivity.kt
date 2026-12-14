@@ -46,8 +46,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.opencloudgaming.opennow.vr.VrContent
 import com.opencloudgaming.opennow.vr.VrKeys
-import com.opencloudgaming.opennow.vr.VrModeHost
+import com.opencloudgaming.opennow.vr.VrUiStick
+import com.opencloudgaming.opennow.vr.VrWorkspace
+import com.opencloudgaming.opennow.vr.VrDialogHost
+import com.opencloudgaming.opennow.vr.VrKeyboardHost
 import com.opencloudgaming.opennow.vr.VrSession
 
 class MainActivity : ComponentActivity() {
@@ -58,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private var notificationPermissionRequested = false
     private var lastHatXKeyCode: Int? = null
     private var lastHatYKeyCode: Int? = null
+    private val vrStick = VrUiStick()
+    private var vrRepeatJob: Job? = null
     private var streamSystemUiActive = false
     /** True while VR is on: forces landscape and hides status/navigation bars. */
     private var vrFullscreenActive = false
@@ -73,7 +79,9 @@ class MainActivity : ComponentActivity() {
     private var streamDisplayRefreshFps = 60
     private var streamSystemUiEnforcerJob: Job? = null
     private var lastStreamSystemUiInputReapplyMs = 0L
-    private var externalMousePointerCaptureRequestPending = false
+    private var externalMousePointerCaptureEnabled = false
+    private var pendingExternalMousePointerCapture: Runnable? = null
+    private var nextExternalMousePointerCaptureRequestMs = 0L
     private var defaultRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
     private var phoneStreamOrientationLocked = false
     private var spaceUiOrientationLocked = false
@@ -83,6 +91,7 @@ class MainActivity : ComponentActivity() {
     private var systemWallpaperWindowVisible: Boolean? = null
     private var startupDataReady = false
     private var pendingExternalLaunchIntent: Intent? = null
+    private var handledGameShortcutIntent = false
     private var pendingLocalNetworkIntent: Intent? = null
     private val localNetworkPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -121,9 +130,11 @@ class MainActivity : ComponentActivity() {
             defaultLightNavigationBars = it.isAppearanceLightNavigationBars
         }
         defaultRequestedOrientation = requestedOrientation
+        addOnMultiWindowModeChangedListener {
+            applyPhoneStreamOrientationLock(phoneStreamOrientationLocked)
+        }
         volumeControlStream = AudioManager.STREAM_MUSIC
         val openNowApplication = application as OpenNowApplication
-        pendingExternalLaunchIntent = intent
         // VR is an in-Activity overlay; load persisted settings before Compose starts.
         VrSession.attach(this)
         VrSession.requestCameraPermission = {
@@ -131,20 +142,28 @@ class MainActivity : ComponentActivity() {
                 vrCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
         }
+        handledGameShortcutIntent = savedInstanceState?.getBoolean(STATE_GAME_SHORTCUT_HANDLED) == true
+        pendingExternalLaunchIntent = intent.takeUnless {
+            GameHomeShortcut.isLaunchIntent(it) &&
+                (handledGameShortcutIntent || it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)
+        }
         setContent {
             var ready by remember { mutableStateOf(false) }
             LaunchedEffect(openNowApplication) {
                 openNowApplication.awaitStartupData()
                 ready = true
             }
-            // VrModeHost is a pass-through Box while VR is off, so the original UI is unchanged.
-            Box(modifier = Modifier.fillMaxSize()) {
+            VrWorkspace(window) {
                 if (ready) {
                     CompositionLocalProvider(LocalMascotActivity provides mascotActivity) {
-                        OpenNowApp(
-                            viewModel = viewModel,
-                            onMicrophoneCaptureActiveChange = streamKeepAliveNotifier::setMicrophoneCaptureActive,
-                        )
+                        VrKeyboardHost {
+                            VrDialogHost {
+                                OpenNowApp(
+                                    viewModel = viewModel,
+                                    onMicrophoneCaptureActiveChange = streamKeepAliveNotifier::setMicrophoneCaptureActive,
+                                )
+                            }
+                        }
                     }
                 } else {
                     Box(
@@ -154,7 +173,6 @@ class MainActivity : ComponentActivity() {
                         CircularProgressIndicator(color = Color(0xFF69E6FF))
                     }
                 }
-                VrModeHost()
             }
         }
         // VR needs forced landscape + immersive fullscreen. The VR GL SurfaceView is promoted with
@@ -163,22 +181,23 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             VrSession.enabled.collect { active ->
                 applyVrFullscreen(active)
-                // Entering VR must start from a clean game-input state: a 2D Quick Menu left open
-                // (or a pending "hold START" timer) would keep streamUiActive=true and starve the
-                // game of every key from the very first frame.
-                if (active) NativeStreamInputRouter.restoreVrGameInput("vr-entered")
             }
         }
-        // Closing the in-VR settings panel explicitly hands input focus back to the game.
-        // The lambda only references a global object, so it never retains this Activity.
-        VrSession.onVrMenuClosed = { NativeStreamInputRouter.restoreVrGameInput("vr-panel-closed") }
+        VrSession.openStreamControls = NativeStreamInputRouter::openVrStreamControls
+        VrSession.onInputOwnerChanged = {
+            vrRepeatJob?.cancel()
+            vrStick.reset()
+            lastHatXKeyCode = null
+            lastHatYKeyCode = null
+            NativeStreamInputRouter.releaseVrInput()
+        }
         lifecycleScope.launch {
             openNowApplication.awaitStartupData()
             startupDataReady = true
             viewModel.setAndroidPictureInPictureActive(isAndroidPictureInPictureActive())
             pendingExternalLaunchIntent?.let(::handleExternalLaunchIntent)
             pendingExternalLaunchIntent = null
-            viewModel.state.collect { state ->
+            viewModel.screenState.collect { state ->
                 requestQueueNotificationPermissionIfNeeded(state)
                 queueStatusNotifier.update(state)
                 streamKeepAliveNotifier.update(state)
@@ -226,11 +245,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handledGameShortcutIntent = false
         if (startupDataReady) {
             handleExternalLaunchIntent(intent)
         } else {
             pendingExternalLaunchIntent = intent
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_GAME_SHORTCUT_HANDLED, handledGameShortcutIntent)
     }
 
     private fun handleExternalLaunchIntent(intent: Intent) {
@@ -245,6 +270,11 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
+        if (GameHomeShortcut.isLaunchIntent(intent)) {
+            handledGameShortcutIntent = true
+            GameHomeShortcut.fromIntent(intent, packageName)?.let(viewModel::launchFromGameHomeShortcut)
+            return
+        }
         if (isLocalTvPairUri(intent.data) && !hasAndroidLocalNetworkAccess()) {
             pendingLocalNetworkIntent = intent
             localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
@@ -255,11 +285,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (startupDataReady) updateSpaceUiSystemBars(viewModel.state.value, newConfig)
+        if (startupDataReady) updateSpaceUiSystemBars(viewModel.screenState.value, newConfig)
     }
 
     private fun updateSpaceUiSystemBars(state: OpenNowUiState, config: Configuration = resources.configuration) {
-        val enabled = state.settings.experimentalSpaceUi && state.authSession != null && !shouldShowSetupFlow(state.settings)
+        val enabled = state.settings.experimentalSpaceUi && state.hasCloudAccount && !shouldShowSetupFlow(state.settings)
         if (spaceUiAppearanceActive != enabled) {
             spaceUiAppearanceActive = enabled
             WindowCompat.getInsetsController(window, window.decorView).let {
@@ -307,33 +337,16 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         mascotActivity.onKey(event)
-        // Many Bluetooth pads map Select/Back to KEYCODE_BACK. That is an ORDINARY GAME KEY, not
-        // the phone's system back key: VrSession.onKeyEvent would otherwise swallow it and even
-        // exit VR on ACTION_UP. Real-device report (second device): "Select 和 Home 键无法正常被
-        // 在游戏中使用". Only a NON-controller BACK keeps the deliberate "back exits VR" behaviour.
-        if (VrSession.enabled.value &&
-            !VrSession.menuOpen.value &&
-            event.keyCode == KeyEvent.KEYCODE_BACK &&
+        val controllerBack = VrSession.enabled.value && event.keyCode == KeyEvent.KEYCODE_BACK &&
             AndroidControllerInput.isControllerEvent(event.source, event.deviceId)
-        ) {
-            NativeStreamInputRouter.dispatchVrGameKey(event)
-            return true
-        }
-        // OpenNOW-VR: the VR layer gets first refusal. It owns the whole BACK/B down+up sequence,
-        // the in-VR settings panel, LB/RB paging and the L1+R1 toggle (see VrSession.onKeyEvent).
-        if (VrSession.onKeyEvent(event)) return true
+        if (VrSession.enabled.value && event.isAndroidVolumeKey()) return super.dispatchKeyEvent(event)
+        if (VrSession.onKeyEvent(event, controllerBack)) return true
         if (VrSession.enabled.value) {
-            // CRITICAL INPUT ISOLATION: the 2D phone UI is still composed behind the top-most VR
-            // GL SurfaceView. With VR on, a key the VR layer did not consume may reach the STREAM
-            // GAME but must NEVER reach Compose — otherwise D-pad moves focus behind the headset,
-            // START pops the Quick Menu and BACK/B finishes the Activity. Volume keys are the one
-            // exception (system behaviour).
-            if (event.isAndroidVolumeKey()) return super.dispatchKeyEvent(event)
-            // VR GAME PASSTHROUGH: bypass every local menu/shortcut/streamUiActive branch of
-            // dispatchKey(). Those branches open the INVISIBLE 2D Quick Menu on some pads, which
-            // sets streamUiActive=true and silently starves the game of all later input — the
-            // "关闭设置页后输入焦点回不到游戏" report. The VR menu itself is already consumed above.
-            NativeStreamInputRouter.dispatchVrGameKey(event)
+            if (VrSession.content.value == VrContent.GAME) {
+                NativeStreamInputRouter.dispatchVrGameKey(event)
+            } else {
+                dispatchVrUiKey(event)
+            }
             return true
         }
         if (streamSystemUiActive && event.action == KeyEvent.ACTION_DOWN && event.shouldReapplyStreamSystemUi()) {
@@ -342,7 +355,7 @@ class MainActivity : ComponentActivity() {
         if (streamSystemUiActive && event.isAndroidVolumeKey()) {
             return super.dispatchKeyEvent(event)
         }
-        if (NativeStreamInputRouter.dispatchKey(event)) {
+        if ((startupDataReady && viewModel.dispatchBoosteroidKey(event)) || NativeStreamInputRouter.dispatchKey(event)) {
             return true
         }
         val normalizedStreamUiKeyCode = NativeStreamInputRouter.normalizedStreamUiKeyCode(event)
@@ -370,6 +383,59 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /** Enter Compose directly. Falling through to Activity.dispatchKeyEvent would re-enter VR. */
+    private fun dispatchVrUiKey(event: KeyEvent) {
+        val key = event.keyCode
+        if (VrSession.keyboardKey?.invoke(key, event.action, event.repeatCount) == true) return
+        if (!VrSession.dialogOpen && VrSession.layoutKey?.invoke(key, event.action, event.repeatCount) == true) return
+        when (key) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_ESCAPE -> {
+                // Never ask the framework to finish the Activity at the root of the back stack.
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled &&
+                    onBackPressedDispatcher.hasEnabledCallbacks()
+                ) onBackPressedDispatcher.onBackPressed()
+            }
+            KeyEvent.KEYCODE_BUTTON_A -> dispatchSyntheticStreamUiKey(KeyEvent.KEYCODE_DPAD_CENTER, event)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> dispatchSyntheticStreamUiKey(key, event)
+            else -> super.dispatchKeyEvent(event)
+        }
+    }
+
+    private fun dispatchVrStick(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            vrStick.reset()
+            vrRepeatJob?.cancel()
+            return
+        }
+        if (event.actionMasked != MotionEvent.ACTION_MOVE || !event.isControllerMotionEvent()) return
+        if (!vrStick.update(
+                event.deviceId,
+                event.getAxisValue(VrKeys.AXIS_HAT_X), event.getAxisValue(VrKeys.AXIS_HAT_Y),
+                event.getAxisValue(VrKeys.AXIS_X), event.getAxisValue(VrKeys.AXIS_Y),
+                VrSession.settings.value.gamepadDeadZone,
+            )
+        ) return
+        vrRepeatJob?.cancel()
+        val direction = vrStick.key ?: return
+        val device = event.deviceId
+        fun step() {
+            val now = SystemClock.uptimeMillis()
+            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, direction, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_DPAD)
+            dispatchVrUiKey(down)
+            if (vrStick.key == direction) dispatchVrUiKey(KeyEvent.changeAction(down, KeyEvent.ACTION_UP))
+        }
+        step()
+        vrRepeatJob = lifecycleScope.launch {
+            delay(360L)
+            while (vrStick.key == direction && hasWindowFocus() && InputDevice.getDevice(device) != null) {
+                step()
+                delay(VrSession.settings.value.menuRepeatMs)
+            }
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         enterStreamPictureInPictureIfReady()
@@ -391,6 +457,7 @@ class MainActivity : ComponentActivity() {
         // Backgrounding mid-tap gives us no UP or CANCEL, so without this the host keeps the mouse
         // button held down. PiP does not stop the activity, hence the separate call above.
         NativeStreamInputRouter.releaseInputForLifecycle("activity-stopped")
+        if (startupDataReady) viewModel.releaseBoosteroidInput()
     }
 
     private fun KeyEvent.isAndroidVolumeKey(): Boolean =
@@ -415,7 +482,7 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         mascotActivity.onMotion(event)
-        // Consumed only while the VR menu is open; otherwise the game keeps all stick input.
+        // The VR menu owns navigation even when an app dialog is visible underneath.
         if (VrSession.onMotionEvent(event)) return true
         if (VrSession.enabled.value) {
             // Analogue LT/RT: long-press BOTH to toggle camera passthrough. Most pads report
@@ -431,10 +498,11 @@ class MainActivity : ComponentActivity() {
                 event.getAxisValue(VrKeys.AXIS_GAS),
             )
             VrSession.onTriggerEvent(l2, r2)
-            // No hat/DPAD navigation of the hidden 2D Compose UI while the headset view is up.
-            // Same VR game passthrough as dispatchKeyEvent: a stuck streamUiActive must not stop
-            // stick / mouse motion from reaching the game once the settings panel is closed.
-            NativeStreamInputRouter.dispatchVrGameMotion(event)
+            if (VrSession.content.value == VrContent.GAME) {
+                NativeStreamInputRouter.dispatchVrGameMotion(event)
+            } else {
+                dispatchVrStick(event)
+            }
             return true
         }
         val mouseLikePointer = event.isMouseLikePointerEvent()
@@ -444,7 +512,8 @@ class MainActivity : ComponentActivity() {
                 requestExternalMousePointerCaptureIfNeeded(event)
             }
         }
-        return NativeStreamInputRouter.dispatchMotion(event) ||
+        return (startupDataReady && viewModel.dispatchBoosteroidMotion(event)) ||
+            NativeStreamInputRouter.dispatchMotion(event) ||
             dispatchGamepadHatNavigation(event) ||
             super.dispatchGenericMotionEvent(event)
     }
@@ -452,53 +521,56 @@ class MainActivity : ComponentActivity() {
     private fun requestExternalMousePointerCaptureIfNeeded(event: MotionEvent) =
         requestExternalMousePointerCaptureIfNeeded(source = event.source, deviceId = event.deviceId)
 
+    internal fun setExternalMousePointerCaptureEnabled(enabled: Boolean) {
+        if (externalMousePointerCaptureEnabled == enabled) return
+        externalMousePointerCaptureEnabled = enabled
+        if (enabled) requestExternalMousePointerCaptureIfNeeded() else cancelExternalMousePointerCapture()
+    }
+
     private fun requestExternalMousePointerCaptureIfNeeded(source: Int? = null, deviceId: Int? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        // Android 8–11 make a synchronous InputManager call. Only request capture on
+        // those versions when an actual mouse event needs it.
+        if (deviceId == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (pendingExternalMousePointerCapture != null ||
+            SystemClock.uptimeMillis() < nextExternalMousePointerCaptureRequestMs
+        ) return
         val decorView = window?.decorView ?: return
-        if (
-            !shouldRequestAndroidMousePointerCapture(
+        fun canRequest(): Boolean =
+            decorView.isAttachedToWindow && shouldRequestAndroidMousePointerCapture(
                 streamActive = streamSystemUiActive,
-                captureEnabled = NativeStreamInputRouter.isExternalMousePointerCaptureEnabled(),
+                captureEnabled = externalMousePointerCaptureEnabled,
                 windowFocused = decorView.hasWindowFocus(),
                 hasPointerCapture = AndroidPointerCapture.hasCapture(decorView),
                 mouseLikePointer = true,
-            ) || externalMousePointerCaptureRequestPending
-        ) {
-            return
-        }
-        fun hasExternalMouse(): Boolean = if (deviceId != null) {
-            isPhysicalMouseDevice(InputDevice.getDevice(deviceId))
+            )
+        if (!canRequest()) return
+        fun hasPhysicalPointer(): Boolean = if (deviceId != null) {
+            // The event was already classified as mouse-like. Allow built-in trackpads
+            // to request capture from input as well as USB and Bluetooth mice.
+            InputDevice.getDevice(deviceId)?.isVirtual == false
         } else {
             connectedPhysicalKeyboardMouse().mouseConnected
         }
-        if (!hasExternalMouse()) return
-        externalMousePointerCaptureRequestPending = true
         val requestOrigin = if (source != null && deviceId != null) {
             "source=$source device=$deviceId"
         } else {
-            "window-focus"
+            "stream-ready-or-window-focus"
         }
-        decorView.post {
-            externalMousePointerCaptureRequestPending = false
-            if (!hasExternalMouse()) return@post
-            if (
-                !shouldRequestAndroidMousePointerCapture(
-                    streamActive = streamSystemUiActive,
-                    captureEnabled = NativeStreamInputRouter.isExternalMousePointerCaptureEnabled(),
-                    windowFocused = decorView.hasWindowFocus(),
-                    hasPointerCapture = AndroidPointerCapture.hasCapture(decorView),
-                    mouseLikePointer = true,
-                )
-            ) {
-                return@post
-            }
+        val request = Runnable {
+            pendingExternalMousePointerCapture = null
+            if (!canRequest() || !hasPhysicalPointer()) return@Runnable
             decorView.isFocusable = true
             decorView.isFocusableInTouchMode = true
             decorView.requestFocus()
             // Compose/SurfaceView can move focus to a descendant after capture starts. Refresh the
             // listener across the current tree so the focused child keeps forwarding deltas.
             AndroidPointerCapture.installRecursively(decorView, ::dispatchCapturedStreamPointer)
-            runCatching { AndroidPointerCapture.request(decorView) }
+            val result = runCatching { AndroidPointerCapture.request(decorView) }
+            // A grant arrives asynchronously. Keep high-rate motion from retrying while
+            // that grant is in flight or the system is declining the request.
+            nextExternalMousePointerCaptureRequestMs = SystemClock.uptimeMillis() + POINTER_CAPTURE_RETRY_INTERVAL_MS
+            result
                 .onSuccess {
                     NativeInputDiagnostics.addRetained(
                         key = "mouse.pointer-capture",
@@ -511,6 +583,30 @@ class MainActivity : ComponentActivity() {
                         message = "external mouse pointer capture request failed origin=$requestOrigin error=${error.javaClass.simpleName}",
                     )
                 }
+        }
+        pendingExternalMousePointerCapture = request
+        if (!decorView.post(request)) pendingExternalMousePointerCapture = null
+    }
+
+    private fun cancelPendingExternalMousePointerCapture() {
+        val decorView = window.peekDecorView()
+        pendingExternalMousePointerCapture?.let { decorView?.removeCallbacks(it) }
+        pendingExternalMousePointerCapture = null
+        nextExternalMousePointerCaptureRequestMs = 0L
+    }
+
+    private fun cancelExternalMousePointerCapture() {
+        cancelPendingExternalMousePointerCapture()
+        val decorView = window.peekDecorView()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            decorView != null && AndroidPointerCapture.hasCapture(decorView)
+        ) {
+            runCatching { AndroidPointerCapture.release(decorView) }.onFailure { error ->
+                NativeInputDiagnostics.addRetained(
+                    key = "mouse.pointer-capture",
+                    message = "external mouse pointer capture release failed error=${error.javaClass.simpleName}",
+                )
+            }
         }
     }
 
@@ -533,16 +629,19 @@ class MainActivity : ComponentActivity() {
             }
             if (NativeStreamInputRouter.shouldConsumeUiTransitionTouchBeforeViews(event)) return true
             if (decorView != null && NativeStreamInputRouter.dispatchExternalMouseTouch(event, decorView.width, decorView.height)) return true
-            if (decorView != null && NativeStreamInputRouter.shouldForwardTouchBeforeViews(event, decorView.width, decorView.height)) {
+            val forwardedBeforeViews = if (decorView != null && NativeStreamInputRouter.shouldForwardTouchBeforeViews(event, decorView.width, decorView.height)) {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     NativeInputDiagnostics.retainTouchRoute("activity.forward-before-views") {
                         "activity touch forwardBeforeViews size=${decorView.width}x${decorView.height}"
                     }
                 }
                 val forwarded = NativeStreamInputRouter.dispatchTouch(event, decorView.width, decorView.height)
-                if (NativeStreamInputRouter.shouldCaptureTouchBeforeViews(event, decorView.width, decorView.height) && forwarded) {
+                if (forwarded && NativeStreamInputRouter.shouldCaptureForwardedTouch(event)) {
                     return true
                 }
+                forwarded
+            } else {
+                null
             }
             val handled = super.dispatchTouchEvent(event)
             if (handled) {
@@ -553,6 +652,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            if (forwardedBeforeViews != null) return forwardedBeforeViews
             return if (decorView != null) {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     NativeInputDiagnostics.retainTouchRoute("activity.fallback") {
@@ -606,8 +706,13 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         // VrSession is an app-wide singleton: drop the Activity-bound callbacks so they never
         // retain a destroyed Activity (both were registered in onCreate).
+        if (!isChangingConfigurations) VrSession.setEnabled(false)
         VrSession.requestCameraPermission = null
-        VrSession.onVrMenuClosed = null
+        VrSession.openStreamControls = null
+        VrSession.onInputOwnerChanged = null
+        vrRepeatJob?.cancel()
+        externalMousePointerCaptureEnabled = false
+        cancelExternalMousePointerCapture()
         if (isFinishing) {
             queueStatusNotifier.cancel()
             // Keep the foreground service alive long enough for onTaskRemoved()
@@ -623,10 +728,17 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         mascotActivity.updateFocused(hasFocus)
+        // Returning from Recents can restore focus without another onResume callback.
+        if (hasFocus && startupDataReady) {
+            viewModel.setAndroidPictureInPictureActive(isAndroidPictureInPictureActive())
+        }
         if (!hasFocus) {
+            cancelPendingExternalMousePointerCapture()
             // Pixel desktop and other freeform environments can intercept a shortcut after its
             // DOWN event (for example Alt+Tab), so no matching UP reaches this window.
-            NativeStreamInputRouter.releaseInputForLifecycle("window-focus-lost")
+            if (VrSession.enabled.value) VrSession.resetInputOwner()
+            else NativeStreamInputRouter.releaseInputForLifecycle("window-focus-lost")
+            if (startupDataReady) viewModel.releaseBoosteroidInput()
         } else if (streamSystemUiActive) {
             applyStreamSystemUi(true, force = true)
             applyStreamDisplayRefreshRate(streamDisplayRefreshActive, streamDisplayRefreshFps, force = true)
@@ -638,13 +750,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
+        if (hasCapture && (!streamSystemUiActive || !externalMousePointerCaptureEnabled || !hasWindowFocus())) {
+            cancelExternalMousePointerCapture()
+        }
         if (!streamSystemUiActive && !hasCapture) return
         val decorView = window?.decorView
         NativeInputDiagnostics.addRetained(
             key = "mouse.pointer-capture-state",
             message = "external mouse pointer capture changed granted=$hasCapture " +
                 "streamActive=$streamSystemUiActive " +
-                "enabled=${NativeStreamInputRouter.isExternalMousePointerCaptureEnabled()} " +
+                "enabled=$externalMousePointerCaptureEnabled " +
                 "windowFocused=${decorView?.hasWindowFocus() == true}",
         )
     }
@@ -671,11 +786,10 @@ class MainActivity : ComponentActivity() {
             val decorView = window.decorView
             if (active) {
                 AndroidPointerCapture.installRecursively(decorView, ::dispatchCapturedStreamPointer)
+                requestExternalMousePointerCaptureIfNeeded()
             } else {
                 AndroidPointerCapture.clearRecursively(decorView)
-            }
-            if (!active) {
-                runCatching { AndroidPointerCapture.release(decorView) }
+                cancelExternalMousePointerCapture()
             }
         }
 
@@ -688,7 +802,12 @@ class MainActivity : ComponentActivity() {
      * Bluetooth mouse can be captured successfully while its events never reach the stream view.
      */
     private fun dispatchCapturedStreamPointer(event: MotionEvent): Boolean {
-        if (!shouldRouteCapturedAndroidMousePointer(streamSystemUiActive, event.isMouseLikePointerEvent())) {
+        if (VrSession.enabled.value && (VrSession.menuOpen.value || VrSession.content.value != VrContent.GAME)) {
+            return true
+        }
+        if (!externalMousePointerCaptureEnabled ||
+            !shouldRouteCapturedAndroidMousePointer(streamSystemUiActive, event.isMouseLikePointerEvent())
+        ) {
             return false
         }
         NativeInputDiagnostics.retainThrottled(
@@ -788,11 +907,11 @@ class MainActivity : ComponentActivity() {
     private fun applyPhoneStreamOrientationLock(active: Boolean) {
         phoneStreamOrientationLocked = active
         // VR takes priority over every other orientation rule: a headset is always landscape.
-        val nextOrientation = if (vrFullscreenActive) {
+        val nextOrientation = if (vrFullscreenActive && !isInMultiWindowMode) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             openNowRequestedOrientation(defaultRequestedOrientation, active,
-                streamPanelExpanded, spaceUiOrientationLocked)
+                streamPanelExpanded, spaceUiOrientationLocked, isInMultiWindowMode)
         }
         if (requestedOrientation != nextOrientation) requestedOrientation = nextOrientation
     }
@@ -824,7 +943,7 @@ class MainActivity : ComponentActivity() {
                         streamActive = streamSystemUiActive,
                         panelExpanded = streamPanelExpanded,
                         navigationBarsVisible = navigationBarsVisible,
-                        pointerLockEnabled = NativeStreamInputRouter.isExternalMousePointerCaptureEnabled(),
+                        pointerLockEnabled = externalMousePointerCaptureEnabled,
                     )
                 ) {
                     // Keep the immersive fallback without repeatedly walking the complete View
@@ -1017,11 +1136,13 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         private const val MAIN_ACTIVITY_LOG_TAG = "OpenNOWMainActivity"
+        private const val STATE_GAME_SHORTCUT_HANDLED = "gameShortcutHandled"
         private const val STREAM_SYSTEM_UI_ENFORCE_INTERVAL_MS = 500L
         private const val STREAM_SYSTEM_UI_INPUT_REAPPLY_MS = 250L
         /** A VR tap-to-recenter must be short and nearly stationary (dp-independent pixel slop). */
         private const val VR_TAP_SLOP_PX = 24f
         private const val VR_TAP_TIMEOUT_MS = 400L
+        private const val POINTER_CAPTURE_RETRY_INTERVAL_MS = 1_000L
         private const val MIN_PIP_ASPECT_RATIO = 1f / 2.39f
         private const val MAX_PIP_ASPECT_RATIO = 2.39f
     }

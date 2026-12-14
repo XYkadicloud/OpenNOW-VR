@@ -1,6 +1,7 @@
 package com.opencloudgaming.opennow
 
 import android.os.SystemClock
+import android.view.TextureView
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -37,8 +38,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
@@ -55,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -86,10 +90,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.opencloudgaming.opennow.vr.VrSession
 import kotlinx.coroutines.delay
 import com.opencloudgaming.opennow.ui.theme.LocalReduceMotion
 import com.opencloudgaming.opennow.ui.theme.OpenNowMotion
@@ -109,13 +116,28 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
     val game = state.streamGame
     val ads = sessionAdItems(session?.adState)
     val ad = ads.firstOrNull { it.adId == state.queueAdActiveId } ?: ads.firstOrNull()
-    val mediaUrl = ad?.adMediaFiles?.firstOrNull { !it.mediaFileUrl.isNullOrBlank() }?.mediaFileUrl
-        ?: ad?.adUrl
-        ?: ad?.mediaUrl
+    val mediaUrls = remember(ad?.adMediaFiles, ad?.adUrl, ad?.mediaUrl) { sessionAdMediaUrls(ad) }
+    val hasPlayableAd = ad != null && mediaUrls.isNotEmpty()
+    val missingRequiredAdMedia = !hasPlayableAd && isSessionAdsRequired(session?.adState)
+    LaunchedEffect(session?.sessionId, ad?.adId, missingRequiredAdMedia) {
+        if (ad != null && missingRequiredAdMedia) {
+            viewModel.reportQueueAd(
+                ad.adId, "cancel", watchedTimeInMs = 0L, cancelReason = "error", errorInfo = "Missing ad media URL",
+            )
+        }
+    }
     val queuePosition = activeQueuePosition(state)
     val visibleQueuePosition = rememberStableQueuePosition(session?.sessionId, queuePosition)
     val launchStatus = queueLaunchStatus(state, visibleQueuePosition)
     val queueCopy = queueLaunchStatusText(state, visibleQueuePosition)
+    val queueWait by viewModel.queueWait.collectAsStateWithLifecycle()
+    val waitCopy = if (state.streamStatus == "queue" && queuePosition != null &&
+        launchStatus.kind == QueueLaunchStatusKind.QueuePosition && session?.adState?.isQueuePaused != true
+    ) {
+        queueWaitText(queueWait?.takeIf { it.sessionId == session?.sessionId })
+    } else {
+        null
+    }
     val isSettingUp = launchStatus.kind == QueueLaunchStatusKind.ConnectingStream ||
         launchStatus.kind == QueueLaunchStatusKind.SettingUpRig
     val setupProgress = remember(session?.sessionId) { Animatable(0f) }
@@ -134,15 +156,16 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
             setupProgress.snapTo(0f)
         }
     }
-    if (state.settings.experimentalSpaceUi && (ad == null || mediaUrl == null)) {
+    if (state.settings.experimentalSpaceUi && !hasPlayableAd) {
         SpaceLaunchScreen(state, queueCopy,
             queuePosition = visibleQueuePosition.takeIf { launchStatus.kind == QueueLaunchStatusKind.QueuePosition },
+            waitCopy = waitCopy,
             connectingProgress = setupProgressProvider.takeIf { isSettingUp },
             onMinimize = viewModel::minimizeStreamLaunch,
-            onCancel = { viewModel.stopStream(StreamStopOrigin.QueueCancel) })
+            onCancel = { viewModel.stopStream(StreamStopOrigin.QueueCancel) },
+            statusAlignment = Alignment.CenterStart)
         return
     }
-    val hasPlayableAd = ad != null && mediaUrl != null
     val reduceMotion = LocalReduceMotion.current
     val entranceState = remember(game?.id) {
         MutableTransitionState(false).apply { targetState = true }
@@ -161,6 +184,7 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
             queuePosition = visibleQueuePosition,
         )
         val useLandscapeAdLayout = hasPlayableAd && maxWidth > maxHeight
+        val canScrollQueueStatus = maxHeight < 360.dp
 
         Box(
             Modifier
@@ -186,14 +210,15 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
                     ),
                 ),
             ) {
-                if (ad != null && mediaUrl != null) {
+                if (ad != null && hasPlayableAd) {
                     QueueAdPanel(
                         ad = ad,
-                        mediaUrl = mediaUrl,
+                        mediaUrls = mediaUrls,
                         viewModel = viewModel,
                         game = game,
                         queueCopy = queueCopy,
                         queuePosition = visibleQueuePosition,
+                        waitCopy = waitCopy,
                         connectingProgress = setupProgressProvider.takeIf { isSettingUp },
                         error = state.error,
                         playbackKey = session?.sessionId.orEmpty(),
@@ -205,16 +230,18 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
                             .widthIn(max = if (useLandscapeAdLayout) 900.dp else 620.dp),
                     )
                 } else {
+                    val scroll = if (canScrollQueueStatus) Modifier.verticalScroll(rememberScrollState()) else Modifier
                     QueueStatusPanel(
                         game = game,
                         queueCopy = queueCopy,
                         queuePosition = visibleQueuePosition,
+                        waitCopy = waitCopy,
                         connectingProgress = setupProgressProvider.takeIf { isSettingUp },
                         error = state.error,
                         compact = false,
                         onMinimize = viewModel::minimizeStreamLaunch,
                         onCancel = { viewModel.stopStream(StreamStopOrigin.QueueCancel) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(scroll),
                     )
                 }
             }
@@ -744,6 +771,32 @@ private fun queueLaunchStatusText(state: OpenNowUiState, queuePosition: Int?): S
 }
 
 @Composable
+private fun queueWaitText(update: QueueWaitUpdate?): String? {
+    if (update == null) return null
+    var expired by remember(update.expiresAtMs) { mutableStateOf(false) }
+    LaunchedEffect(update.expiresAtMs) {
+        delay((update.expiresAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        expired = true
+    }
+    if (expired || SystemClock.elapsedRealtime() >= update.expiresAtMs) return null
+    return when (val status = update.status) {
+        QueueWaitStatus.Holding -> stringResource(R.string.queue_wait_holding)
+        is QueueWaitStatus.Estimate -> when {
+            status.lowMinutes > 60 -> stringResource(R.string.queue_wait_over_one_hour)
+            status.lowMinutes == 1 && status.highMinutes == 1 -> stringResource(R.string.queue_wait_about_one_minute)
+            status.lowMinutes == status.highMinutes -> stringResource(R.string.queue_wait_about_minutes, status.lowMinutes)
+            status.highMinutes > 60 -> stringResource(R.string.queue_wait_open_range, status.lowMinutes)
+            else -> stringResource(R.string.queue_wait_range, status.lowMinutes, status.highMinutes)
+        }
+    }
+}
+
+@Composable
+private fun QueueWaitLabel(copy: String) {
+    Text(copy, color = TextMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+}
+
+@Composable
 private fun QueueProgressIndicator(
     connectingProgress: (() -> Float)?,
     modifier: Modifier = Modifier,
@@ -776,6 +829,7 @@ private fun QueueStatusPanel(
     game: GameInfo?,
     queueCopy: String,
     queuePosition: Int?,
+    waitCopy: String?,
     connectingProgress: (() -> Float)?,
     error: String?,
     compact: Boolean,
@@ -812,6 +866,7 @@ private fun QueueStatusPanel(
             queuePosition = queuePosition,
             compact = compact,
         )
+        waitCopy?.let { QueueWaitLabel(it) }
         Spacer(Modifier.height(if (compact) 14.dp else 18.dp))
         QueueProgressIndicator(
             connectingProgress = connectingProgress,
@@ -904,11 +959,12 @@ private fun LandscapeQueuePositionDock(queuePosition: Int, modifier: Modifier = 
 @Composable
 private fun QueueAdPanel(
     ad: SessionAdInfo,
-    mediaUrl: String,
+    mediaUrls: List<String>,
     viewModel: OpenNowViewModel,
     game: GameInfo?,
     queueCopy: String,
     queuePosition: Int?,
+    waitCopy: String?,
     connectingProgress: (() -> Float)?,
     error: String?,
     playbackKey: String,
@@ -931,7 +987,7 @@ private fun QueueAdPanel(
             ) {
                 QueueAdPlayback(
                     ad = ad,
-                    mediaUrl = mediaUrl,
+                    mediaUrls = mediaUrls,
                     playbackKey = playbackKey,
                     viewModel = viewModel,
                     modifier = Modifier
@@ -946,6 +1002,7 @@ private fun QueueAdPanel(
                     QueueStatusAndActions(
                         queueCopy = queueCopy,
                         queuePosition = queuePosition,
+                        waitCopy = waitCopy,
                         connectingProgress = connectingProgress,
                         compact = true,
                         stackActions = true,
@@ -966,7 +1023,7 @@ private fun QueueAdPanel(
                 QueueAdHeading(game = game, compact = false)
                 QueueAdPlayback(
                     ad = ad,
-                    mediaUrl = mediaUrl,
+                    mediaUrls = mediaUrls,
                     playbackKey = playbackKey,
                     viewModel = viewModel,
                     modifier = Modifier
@@ -976,6 +1033,7 @@ private fun QueueAdPanel(
                 QueueStatusAndActions(
                     queueCopy = queueCopy,
                     queuePosition = queuePosition,
+                    waitCopy = waitCopy,
                     connectingProgress = connectingProgress,
                     compact = false,
                     stackActions = false,
@@ -993,14 +1051,14 @@ private fun QueueAdPanel(
 @Composable
 private fun QueueAdPlayback(
     ad: SessionAdInfo,
-    mediaUrl: String,
+    mediaUrls: List<String>,
     playbackKey: String,
     viewModel: OpenNowViewModel,
     modifier: Modifier = Modifier,
 ) {
     QueueAdPlayer(
         adId = ad.adId,
-        url = mediaUrl,
+        mediaUrls = mediaUrls,
         playbackKey = playbackKey,
         modifier = modifier,
         onStarted = { viewModel.reportQueueAd(ad.adId, "start") },
@@ -1046,6 +1104,7 @@ private fun QueueAdHeading(game: GameInfo?, compact: Boolean) {
 private fun QueueStatusAndActions(
     queueCopy: String,
     queuePosition: Int?,
+    waitCopy: String?,
     connectingProgress: (() -> Float)?,
     compact: Boolean,
     stackActions: Boolean,
@@ -1062,6 +1121,7 @@ private fun QueueStatusAndActions(
             queuePosition = queuePosition,
             compact = compact,
         )
+        waitCopy?.let { QueueWaitLabel(it) }
         QueueProgressIndicator(
             connectingProgress = connectingProgress,
             modifier = Modifier.fillMaxWidth(),
@@ -1187,13 +1247,35 @@ private const val QUEUE_AD_FORCE_PLAY_TIMEOUT_MS = 10_000L
 private const val QUEUE_SETUP_PROGRESS_DURATION_MS = 12_000
 private const val QUEUE_SETUP_PROGRESS_LIMIT = 0.9f
 private const val QUEUE_AD_START_TIMEOUT_MS = 30_000L
+private const val QUEUE_AD_SOURCE_TIMEOUT_MS = 10_000L
 private const val QUEUE_AD_STUCK_TIMEOUT_MS = 30_000L
 private const val QUEUE_AD_PROGRESS_CHECK_INTERVAL_MS = 1_000L
 
 @Composable
+private fun VrQueueVideo(player: ExoPlayer, modifier: Modifier) {
+    var size by remember(player) { mutableStateOf(player.videoSize) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) { size = videoSize }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    val ratio = (size.width * size.pixelWidthHeightRatio / size.height)
+        .takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+    key(player) {
+        AndroidView(
+            modifier = modifier.aspectRatio(ratio),
+            factory = { ctx -> TextureView(ctx).also(player::setVideoTextureView) },
+            onRelease = { player.clearVideoTextureView(it) },
+        )
+    }
+}
+
+@Composable
 private fun QueueAdPlayer(
     adId: String,
-    url: String,
+    mediaUrls: List<String>,
     playbackKey: String,
     modifier: Modifier = Modifier,
     onStarted: () -> Unit,
@@ -1204,21 +1286,34 @@ private fun QueueAdPlayer(
 ) {
     val context = LocalContext.current
     var muted by remember { mutableStateOf(false) }
-    val player = remember(adId, url, playbackKey) {
+    val player = remember(adId, mediaUrls, playbackKey) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(MediaItem.fromUri(mediaUrls.first()))
             volume = if (muted) 0f else 1f
-            prepare()
             playWhenReady = true
         }
     }
-    var reportedStart by remember(adId, url, playbackKey) { mutableStateOf(false) }
-    var reportedFinish by remember(adId, url, playbackKey) { mutableStateOf(false) }
-    var reportedPause by remember(adId, url, playbackKey) { mutableStateOf(false) }
-    var playing by remember(adId, url, playbackKey) { mutableStateOf(player.playWhenReady) }
-    var controlsVisible by remember(adId, url, playbackKey) { mutableStateOf(false) }
+    var reportedStart by remember(player) { mutableStateOf(false) }
+    var reportedFinish by remember(player) { mutableStateOf(false) }
+    var reportedPause by remember(player) { mutableStateOf(false) }
+    var playing by remember(player) { mutableStateOf(player.playWhenReady) }
+    var controlsVisible by remember(player) { mutableStateOf(false) }
+    val loadStartedAtMs = remember(player) { SystemClock.elapsedRealtime() }
+    var sourceStartedAtMs by remember(player) { mutableStateOf(loadStartedAtMs) }
+    var sourceIndex by remember(player) { mutableStateOf(0) }
+
+    fun tryNextSource(nowMs: Long): Boolean {
+        if (reportedStart || nowMs - loadStartedAtMs >= QUEUE_AD_START_TIMEOUT_MS) return false
+        val next = mediaUrls.getOrNull(sourceIndex + 1) ?: return false
+        sourceIndex++
+        sourceStartedAtMs = nowMs
+        player.setMediaItem(MediaItem.fromUri(next))
+        player.prepare()
+        player.play()
+        return true
+    }
+
     LaunchedEffect(player) {
-        val loadStartedAtMs = SystemClock.elapsedRealtime()
         var forcePlayAttempted = false
         var playbackObserved = false
         var lastPositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -1227,6 +1322,7 @@ private fun QueueAdPlayer(
             delay(QUEUE_AD_PROGRESS_CHECK_INTERVAL_MS)
             val nowMs = SystemClock.elapsedRealtime()
             if (!reportedStart) {
+                if (nowMs - sourceStartedAtMs >= QUEUE_AD_SOURCE_TIMEOUT_MS && tryNextSource(nowMs)) continue
                 if (!forcePlayAttempted && nowMs - loadStartedAtMs >= QUEUE_AD_FORCE_PLAY_TIMEOUT_MS) {
                     forcePlayAttempted = true
                     player.play()
@@ -1298,14 +1394,14 @@ private fun QueueAdPlayer(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 if (!reportedFinish) {
+                    if (tryNextSource(SystemClock.elapsedRealtime())) return
                     reportedFinish = true
-                    onError(player.currentPosition.coerceAtLeast(0L), "Error loading url")
+                    onError(player.currentPosition.coerceAtLeast(0L), "Ad playback failed (${error.errorCodeName})")
                 }
             }
         }
         player.addListener(listener)
-        listener.onIsPlayingChanged(player.isPlaying)
-        listener.onPlaybackStateChanged(player.playbackState)
+        player.prepare()
         onDispose {
             player.removeListener(listener)
             player.release()
@@ -1316,12 +1412,19 @@ private fun QueueAdPlayer(
             .clip(RoundedCornerShape(8.dp))
             .clickable { controlsVisible = true },
     ) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize(),
-            factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = false } },
-            update = { it.player = player; it.useController = false },
-        )
+        // Window capture includes a TextureView, but not a separate SurfaceView layer. Keep
+        // the same player, playback position, and queue callbacks when switching presentations.
+        val vr by VrSession.enabled.collectAsStateWithLifecycle()
+        if (vr) {
+            VrQueueVideo(player, Modifier.align(Alignment.Center))
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx -> PlayerView(ctx).apply { useController = false } },
+                update = { it.player = player },
+                onRelease = { it.player = null },
+            )
+        }
         AnimatedVisibility(
             visible = controlsVisible || !playing,
             enter = fadeIn(),

@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +30,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.opencloudgaming.opennow.LocalSpaceUiPresentation
 import com.opencloudgaming.opennow.rememberSpaceInteraction
@@ -63,12 +64,12 @@ internal fun ControlSwitchRow(
     indentLevel: Int = 0,
     style: ControlRowStyle = controlRowStyle(),
 ) {
-    var descriptionExpanded by remember(label) { mutableStateOf(false) }
+    val showDescription = rememberShowControlDescription(label, description)
     val toggle = { if (enabled) onCheckedChange(!checked) }
     ControlRow(
         modifier = modifier,
         onClick = toggle,
-        onLongClick = if (description.isNullOrBlank()) null else ({ descriptionExpanded = !descriptionExpanded }),
+        onLongClick = showDescription,
         enabled = enabled,
         indentLevel = indentLevel,
         style = style,
@@ -76,24 +77,12 @@ internal fun ControlSwitchRow(
         ControlRowLabels(
             label = label,
             value = value,
-            expandedDescription = description?.takeIf { descriptionExpanded },
+            expandedDescription = null,
             enabled = enabled,
             style = style,
         )
-        if (!description.isNullOrBlank()) {
-            IconButton(
-                onClick = { descriptionExpanded = !descriptionExpanded },
-                modifier = Modifier.width(40.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_help),
-                    contentDescription = stringResource(
-                        if (descriptionExpanded) R.string.control_hide_description
-                        else R.string.control_show_description,
-                    ),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
+        if (showDescription != null) {
+            ControlDescriptionButton(onClick = showDescription, modifier = Modifier.width(40.dp))
         }
         Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
@@ -186,9 +175,11 @@ internal fun ControlSliderRow(
     descriptionProvider: ((Float) -> String?)? = null,
     onChangePreview: ((Float) -> Unit)? = null,
     style: ControlRowStyle = controlRowStyle(),
+    enabled: Boolean = true,
+    sliderLayoutDirection: LayoutDirection = LocalLayoutDirection.current,
 ) {
     var local by remember(value) { mutableFloatStateOf(value) }
-    var descriptionExpanded by remember(label) { mutableStateOf(false) }
+    val showDescription = rememberShowControlDescription(label, description)
     val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
     val space = LocalSpaceUiPresentation.current
@@ -203,14 +194,14 @@ internal fun ControlSliderRow(
             Modifier
                 .fillMaxWidth()
                 .then(motion?.modifier ?: Modifier)
-                .hoverable(hoverInteraction)
+                .hoverable(hoverInteraction, enabled = enabled)
                 .controlRowContainer(style = style, showFocus = showFocus, emphasis = motion?.emphasis),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     label,
                     Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else DISABLED_ALPHA),
                     style = style.labelStyle,
                     fontWeight = style.labelWeight,
                     maxLines = 2,
@@ -218,53 +209,39 @@ internal fun ControlSliderRow(
                 )
                 Text(
                     formatSliderValue(local, min, max, step, unit, valueFormatter),
-                    color = style.supportingColor,
+                    color = if (enabled) style.supportingColor else style.supportingColor.copy(alpha = DISABLED_ALPHA),
                     // Tabular figures so the readout does not reflow while the thumb is dragged.
                     style = MaterialTheme.typography.labelLarge.numeric(),
                 )
-                if (!description.isNullOrBlank()) {
-                    IconButton(
-                        onClick = { descriptionExpanded = !descriptionExpanded },
+                if (showDescription != null) {
+                    ControlDescriptionButton(
+                        onClick = showDescription,
                         modifier = Modifier.width(40.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_help),
-                            contentDescription = stringResource(
-                                if (descriptionExpanded) R.string.control_hide_description
-                                else R.string.control_show_description,
-                            ),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                        enabled = enabled,
+                    )
                 }
             }
-            if (descriptionExpanded && !description.isNullOrBlank()) {
-                Text(
-                    description,
-                    color = style.supportingColor.copy(alpha = 0.86f),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
+            CompositionLocalProvider(LocalLayoutDirection provides sliderLayoutDirection) {
+                Slider(
+                    enabled = enabled,
+                    modifier = Modifier
+                        .onFocusChanged { focused = style.focusable && it.isFocused }
+                        .onPreviewKeyEvent {
+                            enabled && handleSliderDpadInput(it, local, min, max, step, focusManager) { next ->
+                                local = quantize(next)
+                                onChange(local)
+                            }
+                        },
+                    interactionSource = hoverInteraction,
+                    value = local,
+                    onValueChange = {
+                        local = quantize(it)
+                        onChangePreview?.invoke(local)
+                    },
+                    onValueChangeFinished = { onChange(local) },
+                    valueRange = min..max,
                 )
             }
-            Slider(
-                modifier = Modifier
-                    .onFocusChanged { focused = style.focusable && it.isFocused }
-                    .onPreviewKeyEvent {
-                        handleSliderDpadInput(it, local, min, max, step, focusManager) { next ->
-                            local = quantize(next)
-                            onChange(local)
-                        }
-                    },
-                interactionSource = hoverInteraction,
-                value = local,
-                onValueChange = {
-                    local = quantize(it)
-                    onChangePreview?.invoke(local)
-                },
-                onValueChangeFinished = { onChange(local) },
-                valueRange = min..max,
-            )
             descriptionProvider?.invoke(local)?.let { description ->
                 Spacer(Modifier.height(2.dp))
                 Text(

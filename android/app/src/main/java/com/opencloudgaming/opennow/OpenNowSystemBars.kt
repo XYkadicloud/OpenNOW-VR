@@ -1,59 +1,42 @@
 package com.opencloudgaming.opennow
 
 import android.os.Build
-import android.view.View
 import android.view.Window
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.view.WindowManager
+import android.view.WindowManager.LayoutParams
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /** The window owns visibility; stream input, pointer capture and keep-awake remain independent. */
 internal fun applyOpenNowSystemBars(window: Window, immersive: Boolean) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.insetsController?.let { controller ->
-            if (immersive) {
-                controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                // Hide status, navigation AND system gestures (bottom swipe area) so VR covers the
-                // entire physical display. Display cutout (notch / punch-hole) is also hidden.
-                controller.hide(
-                    WindowInsets.Type.statusBars()
-                            or WindowInsets.Type.navigationBars()
-                            or WindowInsets.Type.systemGestures()
-                            or WindowInsets.Type.displayCutout()
-                )
-                // Allow content to extend into the cutout / gesture area.
-                window.setDecorFitsSystemWindows(false)
-                window.attributes.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else {
-                controller.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                window.attributes.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-            }
+    // Keep edge-to-edge active when returning from a stream on API 24–29 too. Clearing
+    // systemUiVisibility to zero restores decor fitting while Compose still applies insets.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val mode = when {
+            !immersive -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        val attributes = window.attributes
+        if (attributes.layoutInDisplayCutoutMode != mode) {
+            window.attributes = attributes.apply { layoutInDisplayCutoutMode = mode }
+        }
+    }
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    val bars = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+    if (immersive) {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(bars)
     } else {
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = if (immersive) {
-            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        } else 0
-        // Pre-R: also allow layout into cutout if the device has one.
-        if (immersive) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        } else {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-        }
+        controller.show(bars)
     }
 }
 
-/** Space UI stays landscape even while stream settings are open. */
+/** Space UI stays landscape in fullscreen, including while stream settings are open. */
 internal fun openNowRequestedOrientation(defaultOrientation: Int, streamLocked: Boolean,
-    streamPanelExpanded: Boolean, spaceEnabled: Boolean): Int = when {
+    streamPanelExpanded: Boolean, spaceEnabled: Boolean, inMultiWindow: Boolean = false): Int = when {
+    inMultiWindow -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     spaceEnabled -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     streamPanelExpanded -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
     streamLocked -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

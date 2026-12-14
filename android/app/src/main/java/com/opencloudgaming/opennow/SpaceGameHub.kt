@@ -12,7 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -54,6 +54,8 @@ internal fun SpaceGameHub(
     removeConfirmationText: String?,
     removeEnabled: Boolean,
     onRemove: (() -> Unit)?,
+    onAddToLibrary: (() -> Unit)? = null,
+    allowHomeShortcut: Boolean = false,
     onDismiss: () -> Unit,
     tvProfile: Boolean = false,
 ) {
@@ -143,6 +145,7 @@ internal fun SpaceGameHub(
                                         }
                                     }
                                 }
+                                if (allowHomeShortcut) GameHomeShortcutButton(game, defaultVariantId)
                                 GameAvailabilityBanner(game.availability(defaultVariantId), compact = compact)
                             }
                         } else {
@@ -170,6 +173,9 @@ internal fun SpaceGameHub(
                             previousRequester = if (gallery) galleryRequester else playRequester)
                     }
                     SpaceGameDetails(game, defaultVariantId)
+                    onAddToLibrary?.let { add ->
+                        SpaceControl(stringResource(R.string.boosteroid_add_game), onClick = add)
+                    }
                     if (removeLabel != null && removeEnabled && onRemove != null) {
                         SpaceControl(removeLabel, onClick = {
                             if (removeConfirmationText != null) confirmRemove = true else onRemove()

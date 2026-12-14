@@ -52,7 +52,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +71,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.vrControlsBounds
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -776,10 +779,9 @@ internal fun StreamControlsPanel(
     onStatusBarDraggingToggle: () -> Unit,
     onStatsStyleCycle: () -> Unit,
     onStatsPositionCycle: () -> Unit,
-    onStatsMetricsChange: (StreamStatsMetrics) -> Unit,
+    onStatusBarItemChange: (StreamStatusItem, Boolean) -> Unit,
     onStatsBackgroundEnabledChange: (Boolean) -> Unit,
     onStatsBackgroundOpacityChange: (Float) -> Unit,
-    onKeyboardButtonToggle: () -> Unit,
     onVibrationToggle: () -> Unit,
     onTouchLayoutEditingToggle: () -> Unit,
     onKeyboardOpen: () -> Unit,
@@ -798,7 +800,7 @@ internal fun StreamControlsPanel(
     onSharpeningToggle: () -> Unit,
     onSharpeningAmountChange: (Float) -> Unit,
     onMaxBitrateChange: (Int) -> Unit,
-    onStretchToFitToggle: () -> Unit,
+    onStretchToFitToggle: (Boolean) -> Unit,
     onMouseSensitivityChange: (Float) -> Unit,
     onTouchMouseSensitivityChange: (Float) -> Unit,
     onMouseScrollSensitivityChange: (Int) -> Unit,
@@ -812,6 +814,8 @@ internal fun StreamControlsPanel(
     onButtonTone: () -> Unit,
     onEnterVr: () -> Unit,
     highlightDone: Boolean = false,
+    touchSettings: AndroidTouchSettings = settings.androidTouch,
+    gameLayouts: (@Composable () -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val doneFocusRequester = remember { FocusRequester() }
@@ -836,6 +840,7 @@ internal fun StreamControlsPanel(
     Surface(
         modifier = Modifier
             .then(if (expandedPanel) Modifier.fillMaxSize() else Modifier.padding(if (compactHeight) 6.dp else 14.dp).fillMaxWidth(0.96f).fillMaxHeight(if (compactHeight) 0.96f else 0.88f))
+            .vrControlsBounds()
             .streamTouchPassthrough(PASSTHROUGH_ID_PANEL),
         shape = RoundedCornerShape(if (expandedPanel) 0.dp else OpenNowRadius.lg + 2.dp),
         color = if (expandedPanel) MaterialTheme.colorScheme.background else OpenNowPalette.PanelOverVideo,
@@ -880,7 +885,7 @@ internal fun StreamControlsPanel(
         ) { currentPage ->
         if (currentPage == StreamControlsPage.TouchControls) {
             OnScreenControlsSettings(
-                touch = settings.androidTouch,
+                touch = touchSettings,
                 stream = settings.stream,
                 onTouchMouseSensitivityChange = onTouchMouseSensitivityChange,
                 presets = settings.touchControlPresets,
@@ -890,8 +895,10 @@ internal fun StreamControlsPanel(
                 onBack = { page = StreamControlsPage.Main },
                 livePreview = true,
                 controlsVisible = touchControlsVisible,
+                gamepadLayoutActive = touchControlsVisible && !keyboardOverlayActive && !controllerMouseEmulationEnabled,
                 onVisibilityChange = { onButtonTone(); onTouchControlsToggle() },
                 onModeChange = { onButtonTone(); onKeyboardModeToggle(it) },
+                gameLayouts = gameLayouts,
                 onEditLayout = {
                     onButtonTone()
                     if (!touchLayoutEditing) onTouchLayoutEditingToggle()
@@ -927,14 +934,14 @@ internal fun StreamControlsPanel(
                     settings = settings,
                     statsVisible = statsVisible,
                     statusBarDragging = statusBarDragging,
+                    touchControlsVisible = touchControlsVisible,
                     onStatsToggle = onStatsToggle,
                     onStatusBarDraggingToggle = onStatusBarDraggingToggle,
                     onStatsStyleCycle = onStatsStyleCycle,
                     onStatsPositionCycle = onStatsPositionCycle,
-                    onStatsMetricsChange = onStatsMetricsChange,
+                    onStatusBarItemChange = onStatusBarItemChange,
                     onStatsBackgroundEnabledChange = onStatsBackgroundEnabledChange,
                     onStatsBackgroundOpacityChange = onStatsBackgroundOpacityChange,
-                    onKeyboardButtonToggle = onKeyboardButtonToggle,
                     onButtonTone = onButtonTone,
                 )
                 StreamControlsPage.TouchControls -> Unit // Rendered as its own scrollable screen above.
@@ -1020,7 +1027,9 @@ internal fun StreamControlsPanel(
                             page = StreamControlsPage.TouchControls
                         },
                         value = when {
-                            touchControlsVisible -> stringResource(if (keyboardOverlayActive) R.string.controls_keyboard else R.string.controls_gamepad)
+                            touchControlsVisible && keyboardOverlayActive -> stringResource(R.string.controls_keyboard)
+                            touchControlsVisible && controllerMouseEmulationEnabled -> stringResource(R.string.stream_panel_mouse_mode)
+                            touchControlsVisible -> stringResource(R.string.controls_gamepad)
                             nativeTouchActive -> stringResource(R.string.stream_touch_builtin_active)
                             else -> stringResource(R.string.common_hidden)
                         },
@@ -1043,6 +1052,61 @@ internal fun StreamControlsPanel(
                         startedAtMs = sessionStartedAtMs,
                         nowMs = sessionNowMs,
                     )
+                }
+            }
+            if (!compactHeight || advancedControlsVisible) item {
+                ControlSection(stringResource(R.string.stream_panel_section_display)) {
+                    if (advancedControlsVisible) {
+                        ControlSwitchRow(
+                            label = stringResource(R.string.stream_panel_stretch_to_fit),
+                            checked = settings.stretchStreamToFit,
+                            onCheckedChange = {
+                                onButtonTone()
+                                onStretchToFitToggle(it)
+                            },
+                            value = onOffLabel(settings.stretchStreamToFit),
+                        )
+                    }
+                    if (!compactHeight) {
+                        StreamAudioRow(audioMuted) { onButtonTone(); onAudioToggle() }
+                        StreamStatusBarRow(settings, statsVisible) { onButtonTone(); page = StreamControlsPage.StatusBar }
+                    }
+                    if (advancedControlsVisible) {
+                        ControlSwitchRow(
+                            label = stringResource(R.string.stream_panel_sharpening),
+                            checked = settings.stream.streamSharpeningEnabled,
+                            onCheckedChange = {
+                                onButtonTone()
+                                onSharpeningToggle()
+                            },
+                            value = onOffLabel(settings.stream.streamSharpeningEnabled),
+                        )
+                        if (settings.stream.streamSharpeningEnabled) {
+                            ControlSliderRow(
+                                label = stringResource(R.string.stream_panel_sharpening_amount),
+                                value = settings.stream.streamSharpeningAmount,
+                                min = 0f,
+                                max = 1f,
+                                step = SHARPENING_SLIDER_STEP,
+                                onChange = onSharpeningAmountChange,
+                            )
+                        }
+                        ControlSliderRow(
+                            label = stringResource(R.string.settings_bitrate),
+                            value = settings.stream.maxBitrateMbps.toFloat(),
+                            min = 1f,
+                            max = 150f,
+                            step = 1f,
+                            unit = "Mbps",
+                            descriptionProvider = { mbps -> streamBitrateUsageEstimate(mbps) },
+                            onChange = { value -> onMaxBitrateChange(value.roundToInt()) },
+                        )
+                        // A requested ceiling can be queued for a later offer. Only measured
+                        // receive traffic can truthfully be shown as live in the current session.
+                        receivedBitrateKbps?.takeIf { it >= 0 }?.let { bitrate ->
+                            ControlBitrateLiveHint(liveBitrateMbps = bitrate / 1000)
+                        }
+                    }
                 }
             }
             item {
@@ -1092,7 +1156,7 @@ internal fun StreamControlsPanel(
                                 checked = settings.androidTouch.mouseWithTouchController,
                                 onCheckedChange = { enabled ->
                                     onButtonTone()
-                                    onTouchSettingsChange(settings.androidTouch.copy(mouseWithTouchController = enabled))
+                                    onTouchSettingsChange(touchSettings.copy(mouseWithTouchController = enabled))
                                 },
                                 value = onOffLabel(settings.androidTouch.mouseWithTouchController),
                                 description = stringResource(R.string.stream_mouse_with_touch_controller_description),
@@ -1132,77 +1196,6 @@ internal fun StreamControlsPanel(
                                 },
                                 indentLevel = 1
                             )
-                        }
-                    }
-                }
-            }
-            item {
-                ControlActionRow(
-                    label = "进入 VR",
-                    actionLabel = "进入",
-                    onClick = { onButtonTone(); onEnterVr() },
-                )
-            }
-            item {
-                ControlActionRow(
-                    label = if (advancedControlsVisible) stringResource(R.string.stream_panel_less_controls)
-                        else stringResource(R.string.stream_panel_more_controls),
-                    actionLabel = if (advancedControlsVisible) stringResource(R.string.action_close)
-                        else stringResource(R.string.action_open),
-                    onClick = { advancedControlsVisible = !advancedControlsVisible },
-                )
-            }
-            if (!compactHeight || advancedControlsVisible) item {
-                ControlSection(stringResource(R.string.stream_panel_section_display)) {
-                    if (advancedControlsVisible) {
-                        ControlSwitchRow(
-                            label = stringResource(R.string.stream_panel_stretch_to_fit),
-                            checked = settings.stretchStreamToFit,
-                            onCheckedChange = {
-                                onButtonTone()
-                                onStretchToFitToggle()
-                            },
-                            value = onOffLabel(settings.stretchStreamToFit),
-                        )
-                    }
-                    if (!compactHeight) {
-                        StreamAudioRow(audioMuted) { onButtonTone(); onAudioToggle() }
-                        StreamStatusBarRow(settings, statsVisible) { onButtonTone(); page = StreamControlsPage.StatusBar }
-                    }
-                    if (advancedControlsVisible) {
-                        ControlSwitchRow(
-                            label = stringResource(R.string.stream_panel_sharpening),
-                            checked = settings.stream.streamSharpeningEnabled,
-                            onCheckedChange = {
-                                onButtonTone()
-                                onSharpeningToggle()
-                            },
-                            value = onOffLabel(settings.stream.streamSharpeningEnabled),
-                        )
-                        if (settings.stream.streamSharpeningEnabled) {
-                            ControlSliderRow(
-                                label = stringResource(R.string.stream_panel_sharpening_amount),
-                                value = settings.stream.streamSharpeningAmount,
-                                min = 0f,
-                                max = 1f,
-                                step = SHARPENING_SLIDER_STEP,
-                                onChange = onSharpeningAmountChange,
-                            )
-                        }
-                        ControlSliderRow(
-                            label = stringResource(R.string.settings_bitrate),
-                            value = settings.stream.maxBitrateMbps.toFloat(),
-                            min = 1f,
-                            max = 150f,
-                            step = 1f,
-                            unit = "Mbps",
-                            descriptionProvider = { mbps -> streamBitrateUsageEstimate(mbps) },
-                            onChange = { value -> onMaxBitrateChange(value.roundToInt()) },
-                        )
-                        // A requested ceiling can be queued for a later offer. Only measured
-                        // receive traffic can truthfully be shown as live in the current session.
-                        receivedBitrateKbps?.takeIf { it >= 0 }?.let { bitrate ->
-                            ControlBitrateLiveHint(liveBitrateMbps = bitrate / 1000)
                         }
                     }
                 }
@@ -1262,6 +1255,23 @@ internal fun StreamControlsPanel(
                         }
                     }
                 }
+            }
+            item {
+                val inVr by VrSession.enabled.collectAsStateWithLifecycle()
+                ControlActionRow(
+                    label = if (inVr) "2D" else "进入 VR",
+                    actionLabel = if (inVr) "返回 2D" else "进入",
+                    onClick = { onButtonTone(); onEnterVr() },
+                )
+            }
+            item {
+                ControlActionRow(
+                    label = if (advancedControlsVisible) stringResource(R.string.stream_panel_less_controls)
+                        else stringResource(R.string.stream_panel_more_controls),
+                    actionLabel = if (advancedControlsVisible) stringResource(R.string.action_close)
+                        else stringResource(R.string.action_open),
+                    onClick = { advancedControlsVisible = !advancedControlsVisible },
+                )
             }
             item {
                 ControlSection(stringResource(R.string.stream_panel_section_support)) {
@@ -1552,6 +1562,7 @@ internal fun Modifier.streamTouchPassthrough(id: String, inflate: Dp = 8.dp): Mo
 private const val PASSTHROUGH_ID_PANEL = "controls-panel"
 internal const val PASSTHROUGH_ID_KEYBOARD = "keyboard-bar"
 internal const val PASSTHROUGH_ID_STATUS_BAR_KEYBOARD = "status-bar-keyboard"
+internal const val PASSTHROUGH_ID_STATUS_BAR_TOUCH_CONTROLS = "status-bar-touch-controls"
 internal const val PASSTHROUGH_ID_EXIT = "exit-confirmation"
 
 @Composable
@@ -2662,14 +2673,14 @@ private fun LazyListScope.statusBarPageItems(
     settings: AppSettings,
     statsVisible: Boolean,
     statusBarDragging: Boolean,
+    touchControlsVisible: Boolean,
     onStatsToggle: () -> Unit,
     onStatusBarDraggingToggle: () -> Unit,
     onStatsStyleCycle: () -> Unit,
     onStatsPositionCycle: () -> Unit,
-    onStatsMetricsChange: (StreamStatsMetrics) -> Unit,
+    onStatusBarItemChange: (StreamStatusItem, Boolean) -> Unit,
     onStatsBackgroundEnabledChange: (Boolean) -> Unit,
     onStatsBackgroundOpacityChange: (Float) -> Unit,
-    onKeyboardButtonToggle: () -> Unit,
     onButtonTone: () -> Unit,
 ) {
     item {
@@ -2723,7 +2734,9 @@ private fun LazyListScope.statusBarPageItems(
                 onStatusBarDraggingToggle()
             },
             value = onOffLabel(statusBarDragging),
-            enabled = statsVisible && (settings.streamStatsMetrics.enabledCount() > 0 || !settings.hideStreamButtons),
+            enabled = statsVisible && StreamStatusItem.entries.any {
+                it.enabledIn(settings) && (it != StreamStatusItem.TouchControls || touchControlsVisible)
+            },
         )
     }
     item {
@@ -2763,6 +2776,7 @@ private fun LazyListScope.statusBarPageItems(
             verticalPadding = 6.dp,
             labelStyle = MaterialTheme.typography.labelMedium,
         )
+        val requestWifiNamePermission = rememberRequestStreamWifiNamePermission()
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = when {
                 maxWidth >= 800.dp -> 5
@@ -2784,11 +2798,8 @@ private fun LazyListScope.statusBarPageItems(
                         checked = item.enabledIn(settings),
                         onCheckedChange = { enabled ->
                             onButtonTone()
-                            if (item == StreamStatusItem.Keyboard) {
-                                onKeyboardButtonToggle()
-                            } else {
-                                onStatsMetricsChange(item.setEnabled(settings, enabled).streamStatsMetrics)
-                            }
+                            if (item == StreamStatusItem.WifiSsid && enabled) requestWifiNamePermission()
+                            onStatusBarItemChange(item, enabled)
                         },
                         modifier = Modifier.width(itemWidth),
                         style = statusBarMetricStyle,
@@ -2796,6 +2807,9 @@ private fun LazyListScope.statusBarPageItems(
                 }
             }
         }
+    }
+    if (settings.streamStatsMetrics.wifiSsid) {
+        item { StreamWifiNamePermissionHint() }
     }
 }
 

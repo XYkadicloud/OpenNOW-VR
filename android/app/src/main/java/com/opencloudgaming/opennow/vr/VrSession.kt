@@ -60,15 +60,6 @@ object VrSession {
     @Volatile var onRecenter: (() -> Unit)? = null
 
     /**
-     * Set by MainActivity. Fired on the OPEN -> CLOSED edge of the in-VR settings panel so the
-     * host can hand input ownership back to the stream game (cancel a pending 2D menu hold and
-     * clear a stuck streamUiActive). Real-device report: "关闭设置页时，无法正常地将输入焦点对焦
-     * 至游戏". Deliberately NOT fired when VR itself is switched off — setEnabled(false) already
-     * runs the full reset path and _enabled is false by then.
-     */
-    @Volatile var onVrMenuClosed: (() -> Unit)? = null
-
-    /**
      * Set by MainActivity. Requests the CAMERA runtime permission whenever passthrough is switched
      * OFF -> ON, no matter WHICH entry point did it (2D settings page, in-VR 环境 menu, or the
      * L2+R2 shortcut). Without this, a shortcut-enabled passthrough on a device that never visited
@@ -101,6 +92,69 @@ object VrSession {
     private var triggerHoldConsumed = false
     private var lastPassthroughToggleMs = 0L
 
+    // Compose reports the screen state even in 2D. An active game can therefore switch
+    // modes at any time without waiting for another stream-ready event.
+    private var streamReady = false
+    private var overlayOpen = false
+    private val _content = MutableStateFlow(VrContent.APP)
+    val content: StateFlow<VrContent> = _content.asStateFlow()
+
+    var dialogOpen: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                refreshContent(dialogChanged = true)
+            }
+        }
+
+    fun setStreamContent(ready: Boolean, overlayOpen: Boolean) {
+        streamReady = ready
+        this.overlayOpen = overlayOpen
+        refreshContent()
+    }
+
+    private fun refreshContent(dialogChanged: Boolean = false) {
+        val next = VrContent.resolve(streamReady, overlayOpen, dialogOpen)
+        if (_content.value != next || dialogChanged) {
+            _content.value = next
+            if (_enabled.value && !_menuOpen.value) resetInputOwner()
+        }
+    }
+
+    /** Activity-owned input state (held keys, repeat timers, remote buttons). */
+    internal var onInputOwnerChanged: (() -> Unit)? = null
+    internal var openStreamControls: (() -> Boolean)? = null
+    internal var keyboardKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
+    internal var layoutKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
+
+    private val buttons = VrButtonOwnership()
+    private var keyHoldAt: Long? = null
+    private val keyHold = Runnable {
+        keyHoldAt = null
+        if (_enabled.value && !_menuOpen.value) {
+            handle(router.pollHolds(SystemClock.uptimeMillis()))
+            scheduleKeyHold()
+        }
+    }
+
+    private fun scheduleKeyHold() {
+        val due = if (_enabled.value && !_menuOpen.value) router.nextHoldMs() else null
+        if (due == keyHoldAt) return
+        if (keyHoldAt != null) mainHandler.removeCallbacks(keyHold)
+        keyHoldAt = due
+        if (due != null) mainHandler.postAtTime(keyHold, due)
+    }
+
+    /** Cancel. A focus loss may mean the OS never delivers a button-up event. */
+    internal fun resetInputOwner() {
+        buttons.changeOwner()
+        router.reset()
+        router.editing = _editMode.value
+        cancelTriggerHold()
+        scheduleKeyHold()
+        onInputOwnerChanged?.invoke()
+    }
+
     fun attach(context: Context) {
         store = VrSettingsStore(context)
         _settings.value = store!!.load()
@@ -112,10 +166,9 @@ object VrSession {
         Log.d("VrSession", "setEnabled($value): toggling VR; router.vrEnabled=$value")
         _enabled.value = value
         router.vrEnabled = value
+        resetInputOwner()
         if (!value) {
             setMenuOpen(false)
-            cancelTriggerHold()
-            router.reset()
             VrVideoSurfaceRegistry.clear()
         }
     }
@@ -131,14 +184,8 @@ object VrSession {
         val wasOpen = _menuOpen.value
         _menuOpen.value = value
         router.menuOpen = value
-        // The L2+R2 shortcut is deliberately inert while the settings panel owns input.
-        if (value) cancelTriggerHold()
-        if (!value) {
-            setEditMode(false)
-            // Only the in-VR "panel closed" edge. setEnabled(false) flips _enabled first, so an
-            // ordinary VR exit does NOT fire this and cannot disturb the restored 2D UI state.
-            if (wasOpen && _enabled.value) onVrMenuClosed?.invoke()
-        }
+        if (!value) setEditMode(false)
+        if (wasOpen != value && _enabled.value) resetInputOwner()
     }
 
     /** Switches the second-level page and lands selection on its first row. */
@@ -182,49 +229,26 @@ object VrSession {
         if (!wasPassthroughEnabled && clean.passthroughEnabled) requestCameraPermission?.invoke()
     }
 
-    /**
-     * Decides every physical key while VR is on.
-     *
-     * TWO real-device bugs fixed here (2026-11-08):
-     *  1. Only `isGamepadSource()` events used to reach the router. Several Bluetooth pads report
-     *     their face buttons / D-pad as SOURCE_KEYBOARD, so every menu key was handed to the 2D
-     *     Compose UI instead: rows could not be selected and pages could not be switched. While
-     *     VR is enabled we therefore do NOT gate on source — the router only emits commands for a
-     *     small explicit key whitelist and leaves everything else alone.
-     *  2. KEYCODE_BACK (which is what many pads map B to) used to be swallowed on ACTION_DOWN
-     *     while VR was turned off in the same call. ACTION_UP then saw VR==false, fell through to
-     *     the 2D back stack and FINISHED THE ACTIVITY. We now consume the whole down+up sequence
-     *     and act only on the up.
-     *
-     * MainActivity additionally drops all non-VR keys once this returns false, so nothing can
-     * reach the 2D UI behind the headset.
-     */
-    fun onKeyEvent(event: KeyEvent): Boolean {
-        val keyCode = event.keyCode
+    /** Handle shortcuts before the Activity chooses between visible Compose UI and game input. */
+    fun onKeyEvent(event: KeyEvent, controllerBack: Boolean = false): Boolean {
+        val key = event.keyCode
         val action = event.action
-
-        if (_enabled.value) {
-            // Back-like keys are owned by the VR layer for BOTH actions, unconditionally.
-            if (keyCode == VrKeys.BACK) {
-                if (action == VrKeys.ACTION_UP) {
-                    if (_menuOpen.value) setMenuOpen(false) else setEnabled(false)
-                }
-                return true
+        val active = _enabled.value
+        if (!active && !isGamepadSource(event.source) && !buttons.isDraining) return false
+        if (buttons.consume(event.deviceId, key, action, event.repeatCount, track = active ||
+                key == VrKeys.BUTTON_L1 || key == VrKeys.BUTTON_R1)) return true
+        if (!active && !isGamepadSource(event.source)) return false
+        if (active && key == VrKeys.BACK && (!controllerBack || _menuOpen.value)) {
+            if (action == VrKeys.ACTION_UP && !event.isCanceled) {
+                if (_menuOpen.value) setMenuOpen(false) else setEnabled(false)
             }
-            val command = router.onKey(keyCode, action, isGamepad = true, event.eventTime)
-            if (router.menuOpen) {
-                // The settings panel owns input exclusively: even a key the router does not know
-                // must not reach the 2D UI or the stream game.
-                if (command == VrCommand.PassThrough) return true
-                return handle(command)
-            }
-            return handle(command)
+            return true
         }
-
-        // VR off: only real controller events may trigger L1+R1 to ENTER VR. Keep the source gate
-        // here so the phone's soft keyboard and the normal 2D UI are completely untouched.
-        if (!isGamepadSource(event.source)) return false
-        return handle(router.onKey(keyCode, action, isGamepad = true, event.eventTime))
+        val command = router.onKey(key, action, isGamepad = true, event.eventTime)
+        val wasOpen = _menuOpen.value
+        val consumed = handle(command)
+        scheduleKeyHold()
+        return consumed || wasOpen
     }
 
     fun onMotionEvent(event: MotionEvent): Boolean {
@@ -336,6 +360,12 @@ object VrSession {
         val id = VrMenuModel.items[_selectedIndex.value].id
         when (id) {
             // These two have host side effects; the rest are pure settings changes.
+            VrMenuItemId.STREAM_CONTROLS -> {
+                if (_content.value == VrContent.GAME && openStreamControls?.invoke() == true) {
+                    setMenuOpen(false)
+                }
+                return
+            }
             VrMenuItemId.SCAN_QR -> { onScanQr?.invoke(); return }
             VrMenuItemId.EXIT_VR -> { setEnabled(false); return }
             else -> {

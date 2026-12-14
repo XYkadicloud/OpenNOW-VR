@@ -11,11 +11,13 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import com.google.cardboard.sdk.CardboardView
 import com.google.cardboard.sdk.HeadTransform
@@ -31,21 +33,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Renders the "half VR" theatre on CardboardView.Renderer.
- *
- * WHAT IS ON SCREEN
- *  - Background: pure black (set via glClearColor; the SDK performs the actual clear).
- *  - Exactly ONE flat 2D quad in front of the viewer. No 3D scene, no geometry, no skybox.
- *  - With a stream: the decoder SurfaceTexture (GL_TEXTURE_EXTERNAL_OES) is the quad's texture.
- *    Zero-copy: the video never passes through a Bitmap or a second render target.
- *  - Without a stream: a 2D Canvas panel (GL_TEXTURE_2D) shows status and gamepad hints, so
- *    entering VR is never a blank screen.
- *  - When the gamepad opens the settings menu (long-press START+SELECT or HOME/MODE), the SAME
- *    quad shows a Canvas-drawn two-column menu driven exclusively by VrGamepadRouter commands.
- *    It is not a persistent overlay: it appears only while the user holds it open and disappears
- *    on B / SELECT / START / MODE.
- *  - Both eyes sample the SAME quad and the SAME texture. This is a virtual cinema screen, NOT
- *    stereoscopic 3D video. No SBS, no parallax, no per-eye content.
+ * Cardboard scene. The app window, dock and keyboard use independent world-space planes.
+ * The cloud game keeps its direct external texture. The headset menu remains reachable
+ * even if the Activity surface has no buffer yet.
  *
  * CORRECTNESS NOTE (do not "simplify" this away)
  *  CardboardView.onRenderStereoFrame() binds ONE shared FBO, clears it once, then separates the
@@ -63,7 +53,7 @@ import kotlin.math.roundToInt
  *    That single throttled line is the only per-frame-string cost and is dev-only; it does not
  *    affect steady-state throughput and can be silenced with logcat filters.
  *  - Flat screen => 4 vertices instead of 50 (24-segment strip only when curvature > 0).
- *  - Only ONE textured quad is drawn per eye, including while the menu is open.
+ *  - Direct video has no UI capture, texture uploads or extra geometry in steady state.
  *  - Panel is redrawn only when its content actually changed (menu navigation / settings) and
  *    uploaded with texSubImage2D, so no texture is reallocated.
  *  - No blending, no depth test, no MSAA, no mipmaps, GL_DITHER disabled, LINEAR filtering only.
@@ -75,7 +65,12 @@ import kotlin.math.roundToInt
  *
  * All in-VR control remains physical gamepad input. No gaze / eye / dwell / reticle logic exists.
  */
-class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
+class VrTheaterRenderer internal constructor(private val context: Context, frames: VrFrames) : CardboardView.Renderer {
+    private val uiTexture = VrUiTexture(frames)
+    private var frameContent = VrContent.APP
+    private var showWindows = false
+    private var frameSettings = VrSession.settings.value
+
 
     private class ProgramHandles(
         val program: Int,
@@ -139,12 +134,13 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
     private var logSurfaceCreated = false
 
     // Preallocated render-loop state. Nothing below is allocated inside onDrawEye().
-    private val headQuaternion = FloatArray(4).also { it[3] = 1f }
-    /** Stored center orientation for "recenter". Identity until user triggers recenter. */
-    private val centerOffsetQuaternion = FloatArray(4).also { it[3] = 1f }
+    // Observe the same display as CardboardViewApi. Its SDK already rotates the sensor axes.
+    private val poseDisplay = context.getSystemService(DisplayManager::class.java)
+        ?.getDisplay(Display.DEFAULT_DISPLAY)
+    private val headQuaternion = FloatArray(4)
+    private val framePose = VrFramePose()
     private val stMatrix = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }
     private val identityMatrix = VrMatrix4.identity()
-    private val headRotation = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
 
@@ -351,17 +347,11 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         if (passthroughChanged) ptConfigDirty = true
     }
 
-    /** Called from VrSession when user triggers "重置中心点". Runs on GL thread via renderer callback. */
-    fun recenter() {
-        // Capture current head orientation as the new center. Copy so we own the data.
-        centerOffsetQuaternion[0] = headQuaternion[0]
-        centerOffsetQuaternion[1] = headQuaternion[1]
-        centerOffsetQuaternion[2] = headQuaternion[2]
-        centerOffsetQuaternion[3] = headQuaternion[3]
-        Log.d(TAG, "recenter: new center offset = (${headQuaternion[0]}, ${headQuaternion[1]}, ${headQuaternion[2]}, ${headQuaternion[3]})")
-    }
+    /** Safe to call between eyes or before the first sensor measurement. */
+    fun requestRecenter() = framePose.requestRecenter()
 
     override fun onSurfaceCreated(config: EGLConfig) {
+        uiTexture.reset(delete = false)
         logSurfaceCreated = true
         Log.d(TAG, "onSurfaceCreated: GL thread surfaced")
         // The SDK clears with the current clear colour once per frame; this makes the background
@@ -402,7 +392,51 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
     }
 
     override fun onNewFrame(headTransform: HeadTransform) {
+        frameSettings = settings
+        val previous = frameContent
+        frameContent = VrSession.content.value
+        if (frameContent == VrContent.APP && previous != VrContent.APP) hasVideoFrame = false
+        val menuOpen = VrSession.menuOpen.value
+        val selectedIndex = VrSession.selectedIndex.value
+        val menuPage = VrSession.menuPage.value
+        val editMode = VrSession.editMode.value
+        // A page switch, an A-armed edit-mode change and a selection change all alter the menu
+        // bitmap, so any of them must force a panel re-upload on the GL thread.
+        if (menuOpen != lastMenuOpen || menuPage != lastMenuPage || editMode != lastEditMode ||
+            (menuOpen && selectedIndex != lastSelectedIndex)
+        ) {
+            lastMenuOpen = menuOpen
+            lastMenuPage = menuPage
+            lastEditMode = editMode
+            lastSelectedIndex = selectedIndex
+            meshDirty = true
+            forcePanelUpload = true
+            panelDirty = true
+        }
+
+        val aspect = VrSession.videoAspect
+        if (!menuOpen && aspect != lastAspect) {
+            lastAspect = aspect
+            meshDirty = true
+        }
+        if (meshDirty) {
+            rebuildMesh()
+            meshDirty = false
+        }
+
+        showWindows = uiTexture.begin(frameContent, menuOpen)
+        if (panelDirty || forcePanelUpload) {
+            uploadPanel()
+            forcePanelUpload = false
+        }
         headTransform.getQuaternion(headQuaternion, 0)
+        val poseSettings = frameSettings
+        framePose.beginFrame(
+            headQuaternion,
+            poseDisplay?.rotation ?: Surface.ROTATION_0,
+            poseSettings.headTrackingEnabled,
+            poseSettings.headTrackingSensitivity,
+        )
         // Camera work (start/stop, buffer size, updateTexImage) MUST happen on this GL thread.
         // onNewFrame runs exactly once per frame BEFORE both onDrawEye() calls.
         syncPassthrough()
@@ -434,38 +468,11 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         if (!logSurfaceCreated) {
             Log.w(TAG, "onDrawEye: called BEFORE onSurfaceCreated — renderer not initialised")
         }
-        val current = settings
-        val menuOpen = VrSession.menuOpen.value
-        val selectedIndex = VrSession.selectedIndex.value
-        val menuPage = VrSession.menuPage.value
-        val editMode = VrSession.editMode.value
-        // A page switch, an A-armed edit-mode change and a selection change all alter the menu
-        // bitmap, so any of them must force a panel re-upload on the GL thread.
-        if (menuOpen != lastMenuOpen || menuPage != lastMenuPage || editMode != lastEditMode ||
-            (menuOpen && selectedIndex != lastSelectedIndex)
-        ) {
-            lastMenuOpen = menuOpen
-            lastMenuPage = menuPage
-            lastEditMode = editMode
-            lastSelectedIndex = selectedIndex
-            meshDirty = true
-            forcePanelUpload = true
-            panelDirty = true
-        }
-
-        val aspect = VrSession.videoAspect
-        if (!menuOpen && aspect != lastAspect) {
-            lastAspect = aspect
-            meshDirty = true
-        }
-        if (meshDirty) {
-            rebuildMesh()
-            meshDirty = false
-        }
-
+        val current = frameSettings
+        val menuOpen = lastMenuOpen
         // While the menu is open it owns the quad; decoding keeps running underneath so closing
         // the menu returns to a live picture with no reconnection.
-        val useVideo = !menuOpen && hasVideoFrame && video != null && videoTextureId != 0
+        val useVideo = frameContent != VrContent.APP && !menuOpen && hasVideoFrame && video != null && videoTextureId != 0
         if (logLastUseVideo != useVideo) {
             Log.d(
                 TAG,
@@ -475,27 +482,12 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
             logLastUseVideo = useVideo
         }
 
-        if (!useVideo && (panelDirty || forcePanelUpload)) {
-            uploadPanel()
-            forcePanelUpload = false
-        }
-
         // -------------------------------------------------------------------------------------
         // Per-eye MVP. Cardboard's eyeFromHead + off-axis projection + distortion mesh all derive
         // from the same inter_lens_distance; we keep them completely intact. The effective IPD is
         // applied AFTER the MVP as an equal-and-opposite screen-space shift (1.0 = strict no-op).
         // -------------------------------------------------------------------------------------
-        val head = if (current.headTrackingEnabled) {
-            VrHeadPose.viewRotationInto(
-                headRotation,
-                headQuaternion,
-                centerOffsetQuaternion,
-                current.headTrackingSensitivity
-            )
-        } else {
-            identityMatrix
-        }
-        VrMatrix4.multiplyInto(viewMatrix, eye.getEyeFromHead(), head)
+        VrMatrix4.multiplyInto(viewMatrix, eye.getEyeFromHead(), framePose.view)
         VrMatrix4.multiplyInto(mvpMatrix, eye.getPerspective(0.1f, 100f), viewMatrix)
         // Head-LOCKED passthrough window: keep eye perspective + eyeFromHead (so the two eyes get
         // correct parallax) but drop the head rotation. The phone and its camera rotate together
@@ -515,12 +507,12 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
             VrMatrix4.applyIpdShiftInto(headLockedMvpMatrix, current.ipdScale, eyeSign)
         }
 
-        val showPanel = useVideo || menuOpen || current.showStatus
+        val showPanel = useVideo || menuOpen || (!showWindows && current.showStatus)
         val activeHandles = if (useVideo) video else panel
         val drawPanel = showPanel && activeHandles != null && vertexCount != 0
 
         // Dev-only, edge-triggered diagnostics: a healthy render loop stays log-silent.
-        if (!showPanel) {
+        if (!showPanel && !showWindows) {
             if (!logLastStatusSkip) {
                 logLastStatusSkip = true
                 Log.d(TAG, "onDrawEye: SKIP — panel suppressed by showStatus=false; nothing drawn")
@@ -545,6 +537,16 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         }
 
         drawEyeScene(mvpMatrix, headLockedMvpMatrix, current, useVideo, drawPanel, allowBackgroundLoad = true)
+        if (showWindows) {
+            val ui = panel ?: return
+            GLES20.glUseProgram(ui.program)
+            GLES20.glUniformMatrix4fv(ui.mvp, 1, false, mvpMatrix, 0)
+            GLES20.glUniform1f(ui.brightness, 1f)
+            GLES20.glUniform1f(ui.flip, PANEL_FLIP_Y)
+            GLES20.glUniform1i(ui.texture, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            uiTexture.draw(ui.position, ui.texCoord)
+        }
     }
 
     /**
@@ -637,8 +639,8 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
     override fun onFinishFrame(viewport: Viewport) {
         // Zoom the FINISHED composite (which still has both eyes + lens distortion), then draw the
         // fixed screen-space alignment line last so it is never scaled with the picture.
-        if (settings.screenFillMode == VrScreenFillMode.FILL) {
-            drawZoomFill(viewport, settings)
+        if (frameSettings.screenFillMode == VrScreenFillMode.FILL) {
+            drawZoomFill(viewport, frameSettings)
         } else {
             // Most common real-device cause of "依然不能全屏": SharedPreferences remembered an
             // older DISTORTED choice, so the whole zoom path is skipped before it can run.
@@ -667,20 +669,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         logLastZoomSkip = null
     }
 
-    /**
-     * "单纯放大": copy the SDK's finished stereo+distortion frame into a texture, clear to black,
-     * then blit it back with ONE centred, UNIFORM zoom.
-     *
-     * Nothing is re-rendered: both eye matrices, the barrel correction, head pose, IPD shift, the
-     * 360° background and the zero-copy OES video path are all left exactly as Cardboard produced
-     * them. Enlarging the whole composite pushes the black bands off the top/bottom edges while
-     * the two eye windows grow together, so they keep fusing in a viewer. A viewport LARGER than
-     * the framebuffer is legal in GLES2 — the overshoot is clipped, which is precisely how the
-     * bands disappear. The horizontal edges may still keep a small black margin, as requested.
-     *
-     * zoomScale == 1.00 short-circuits, and VrScreenFillMode.DISTORTED skips this entirely, so
-     * the original rendering is always one setting away.
-     */
+    /** Zoom each distorted eye about its own centre. Never move the stereo seam. */
     private fun drawZoomFill(viewport: Viewport, s: VrSettings) {
         val w = if (viewport.width > 0) viewport.width else surfaceWidth
         val h = if (viewport.height > 0) viewport.height else surfaceHeight
@@ -697,12 +686,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
             noteZoomSkip("zoomScale=${s.zoomScale}（1.00x = 关闭放大）")
             return
         }
-        // The settings panel is a screen-covering quad. Zooming it would crop its outer rows and
-        // chips, so the composite is enlarged ONLY while streaming / on the status screen.
-        if (VrSession.menuOpen.value) {
-            noteZoomSkip("settings menu open（菜单本身不放大，关掉菜单即恢复）")
-            return
-        }
+        if (lastMenuOpen || frameContent != VrContent.GAME || !hasVideoFrame) return
         val prog = panel
         if (prog == null) {
             noteZoomSkip("panel program not ready")
@@ -716,17 +700,6 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
             return
         }
 
-        // 2. Black behind the enlarged picture (only visible if zoom is small / aspect differs).
-        GLES20.glViewport(0, 0, w, h)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
-        // 3. One centred uniform zoom of the WHOLE composite. Identity MVP => the quad's NDC
-        //    coords already span the viewport, so the viewport itself does the scaling.
-        val zoomedW = (w * zoom).roundToInt()
-        val zoomedH = (h * zoom).roundToInt()
-        GLES20.glViewport((w - zoomedW) / 2, (h - zoomedH) / 2, zoomedW, zoomedH)
-
         GLES20.glUseProgram(prog.program)
         GLES20.glUniformMatrix4fv(prog.mvp, 1, false, identityMatrix, 0)
         GLES20.glUniform1f(prog.brightness, 1f)
@@ -738,10 +711,23 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         zoomPositionBuffer.position(0)
         GLES20.glEnableVertexAttribArray(prog.position)
         GLES20.glVertexAttribPointer(prog.position, 3, GLES20.GL_FLOAT, false, 12, zoomPositionBuffer)
-        zoomTexCoordBuffer.position(0)
         GLES20.glEnableVertexAttribArray(prog.texCoord)
-        GLES20.glVertexAttribPointer(prog.texCoord, 2, GLES20.GL_FLOAT, false, 8, zoomTexCoordBuffer)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        val eyes = if (s.viewerMode == VrViewerMode.CARDBOARD) 2 else 1
+        val bottom = VrWindowGeometry.zoomEdge(0f, .5f, zoom)
+        val top = 1f - bottom
+        for (i in 0 until eyes) {
+            val start = w * i / eyes
+            val end = w * (i + 1) / eyes
+            val center = (start + end) * .5f / w
+            val l = VrWindowGeometry.zoomEdge(start.toFloat() / w, center, zoom)
+            val r = VrWindowGeometry.zoomEdge(end.toFloat() / w, center, zoom)
+            GLES20.glViewport(start, 0, end - start, h)
+            zoomTexCoordBuffer.clear()
+            zoomTexCoordBuffer.put(l).put(bottom).put(r).put(bottom)
+                .put(l).put(top).put(r).put(top).position(0)
+            GLES20.glVertexAttribPointer(prog.texCoord, 2, GLES20.GL_FLOAT, false, 8, zoomTexCoordBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
         GLES20.glDisableVertexAttribArray(prog.position)
         GLES20.glDisableVertexAttribArray(prog.texCoord)
 
@@ -895,6 +881,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
     }
 
     override fun onRendererShutdown() {
+        uiTexture.reset(delete = true)
         Log.d(TAG, "onRendererShutdown: releasing GL resources")
         VrVideoSurfaceRegistry.clear()
         // Stop the camera producer BEFORE tearing down the GL objects it feeds. release() posts a
@@ -1165,7 +1152,31 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
      * GL-thread-only. Applies settings to the camera, keeps the preview buffer size in sync with
      * the chosen aspect, and consumes newly arrived camera frames BEFORE both onDrawEye() calls.
      */
+    private var hostPaused = true
+
+    fun onHostPaused() {
+        hostPaused = true
+        ptCamera?.stop()
+        ptHasFrame.set(false)
+        ptConfigDirty = true
+    }
+
+    fun onHostResumed() {
+        hostPaused = false
+        ptConfigDirty = true
+    }
+
+    // The GL context is already gone when Compose disposes an unattached view.
+    fun releaseDetachedResources() {
+        ptCamera?.release()
+        ptCamera = null
+        ptSurface?.release()
+        ptSurfaceTexture?.release()
+        releaseVideoTexture()
+    }
+
     private fun syncPassthrough() {
+        if (hostPaused) return
         val s = settings
         // The stream's real decoded aspect is part of the SIDE_BY_SIDE / PiP layout maths. A
         // resolution change does not go through applySettings(), so detect it here on the GL thread.
@@ -1404,7 +1415,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
     private fun uploadPanel() {
         val canvas = panelCanvas ?: return
         val bitmap = panelBitmap ?: return
-        if (VrSession.menuOpen.value) drawMenu(canvas, settings) else drawStatus(canvas, settings)
+        if (lastMenuOpen) drawMenu(canvas, settings) else drawStatus(canvas, settings)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, panelTextureId)
         GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
         panelDirty = false
@@ -1429,7 +1440,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         canvas.drawText("OpenNOW VR", 44f, 46f, title)
         hint.color = c[7]
         hint.textSize = 15f
-        canvas.drawText("半 VR 影院 · 平面 2D 串流", 44f, 70f, hint)
+        canvas.drawText("Cardboard", 44f, 70f, hint)
 
         card.color = c[2]
         stroke.color = c[3]
@@ -1438,7 +1449,7 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         canvas.drawRoundRect(rect, 14f, 14f, stroke)
         body.color = c[6]
         body.textSize = 19f
-        canvas.drawText("串流画面会显示在这块平面幕布上", 44f, 122f, body)
+        canvas.drawText("正在准备画面…", 44f, 122f, body)
         body.color = c[7]
         body.textSize = 17f
         canvas.drawText(
@@ -1690,8 +1701,10 @@ class VrTheaterRenderer(private val context: Context) : CardboardView.Renderer {
         // the user enables curvature, so low-end GPUs draw 4 vertices instead of 50 by default.
         val segments = if (s.curvature <= 0.001f) 1 else VrScreenGeometry.DEFAULT_SEGMENTS
         // The menu is a fixed 16:9 board; the stream quad follows the real decoded aspect.
-        val aspect = if (VrSession.menuOpen.value) MENU_ASPECT else VrSession.videoAspect
-        val mesh = VrScreenGeometry.build(s, aspect, segments)
+        val aspect = if (lastMenuOpen) MENU_ASPECT else VrSession.videoAspect
+        val mesh = if (lastMenuOpen) {
+            VrScreenGeometry.build(0.88f, 1.65f, 0f, 0f, MENU_ASPECT, 1)
+        } else VrScreenGeometry.build(s, aspect, segments)
         positionBuffer.clear()
         positionBuffer.put(mesh.positions)
         positionBuffer.position(0)

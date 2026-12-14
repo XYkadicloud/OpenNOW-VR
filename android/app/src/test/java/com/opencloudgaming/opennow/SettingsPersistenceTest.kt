@@ -13,11 +13,46 @@ import org.junit.Test
  */
 class SettingsPersistenceTest {
     @Test
+    fun clockAndWifiNameStayOffForExistingSettingsAndPersistIndependently() {
+        val old = OpenNowJson.decodeFromString<AppSettings>(
+            """{"streamStatsMetrics":{"fps":false,"playtime":true,"connection":false}}""",
+        )
+        assertFalse(old.streamStatsMetrics.clock)
+        assertFalse(old.streamStatsMetrics.wifiSsid)
+        assertFalse(old.streamStatsMetrics.fps)
+        assertTrue(old.streamStatsMetrics.playtime)
+
+        for (item in listOf(StreamStatusItem.Clock, StreamStatusItem.WifiSsid)) {
+            val enabled = item.setEnabled(old, true)
+            val restored = OpenNowJson.decodeFromString<AppSettings>(OpenNowJson.encodeToString(enabled))
+                .normalizedForAndroid()
+            assertTrue(item.enabledIn(restored))
+            assertEquals(old.streamStatsMetrics.enabledCount() + 1, restored.streamStatsMetrics.enabledCount())
+            assertEquals(old.streamStatsMetrics, item.setEnabled(restored, false).streamStatsMetrics)
+        }
+    }
+
+    @Test
     fun backAsEscapeDefaultsOffAndSurvivesSettingsReload() {
         assertFalse(OpenNowJson.decodeFromString<AppSettings>("{}").androidBackAsEscape)
         val saved = AppSettings(androidBackAsEscape = true)
         val restored = OpenNowJson.decodeFromString<AppSettings>(OpenNowJson.encodeToString(saved))
         assertTrue(restored.normalizedForAndroid().androidBackAsEscape)
+    }
+
+    @Test
+    fun touchControlsShortcutAndButtonBackgroundOpacityKeepExistingDefaultsAndPersist() {
+        val old = OpenNowJson.decodeFromString<AppSettings>("{}")
+        assertFalse(StreamStatusItem.TouchControls.enabledIn(old))
+        assertEquals(1f, old.androidTouch.buttonBackgroundOpacity, 0f)
+
+        val saved = StreamStatusItem.TouchControls.setEnabled(old, true).copy(
+            androidTouch = old.androidTouch.copy(buttonBackgroundOpacity = 0.25f),
+        )
+        val restored = OpenNowJson.decodeFromString<AppSettings>(OpenNowJson.encodeToString(saved))
+            .normalizedForAndroid()
+        assertTrue(StreamStatusItem.TouchControls.enabledIn(restored))
+        assertEquals(0.25f, restored.androidTouch.buttonBackgroundOpacity, 0f)
     }
 
     @Test

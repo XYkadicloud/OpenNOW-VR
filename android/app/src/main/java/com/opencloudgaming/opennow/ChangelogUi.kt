@@ -34,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.window.Dialog
+import com.opencloudgaming.opennow.vr.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.opencloudgaming.opennow.ui.controls.ControlRow
 import com.opencloudgaming.opennow.ui.controls.ControlRowLabels

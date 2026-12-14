@@ -1,12 +1,11 @@
 name: vr-build
 
-# Single source of truth for verification. Everything is compiled on GitHub; the local
-# workstation has no Android SDK / Gradle / JDK 17.
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - feature/cardboard-2.6.6
   pull_request:
     branches:
       - main

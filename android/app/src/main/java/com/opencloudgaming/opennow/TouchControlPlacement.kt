@@ -1,6 +1,8 @@
 package com.opencloudgaming.opennow
 
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.runtime.DisposableEffect
+import com.opencloudgaming.opennow.vr.LocalVrLayoutEditor
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +29,7 @@ internal fun Modifier.draggableTouchOverlay(
     offsetX: Dp,
     offsetY: Dp,
     onOffsetChange: (Float, Float) -> Unit,
+    groupId: String? = null,
 ): Modifier {
     val density = LocalDensity.current
     val currentOffsetX by rememberUpdatedState(offsetX)
@@ -34,6 +37,22 @@ internal fun Modifier.draggableTouchOverlay(
     val currentOnOffsetChange by rememberUpdatedState(onOffsetChange)
     var controlBounds by remember { mutableStateOf(Rect.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val editor = if (enabled && groupId != null) LocalVrLayoutEditor.current else null
+    if (editor != null && groupId != null) {
+        DisposableEffect(editor, groupId, density) {
+            editor.register(groupId) { dx, dy ->
+                if (viewportSize != IntSize.Zero) with(density) {
+                    currentOnOffsetChange(
+                        draggedTouchOffset(currentOffsetX.value, dx,
+                            controlBounds.left.toDp().value, controlBounds.right.toDp().value, viewportSize.width.toDp().value),
+                        draggedTouchOffset(currentOffsetY.value, dy,
+                            controlBounds.top.toDp().value, controlBounds.bottom.toDp().value, viewportSize.height.toDp().value),
+                    )
+                }
+            }
+            onDispose { editor.unregister(groupId) }
+        }
+    }
     return absoluteOffset(x = offsetX, y = offsetY)
         .pointerInput(enabled, density) {
             if (!enabled) return@pointerInput
@@ -64,6 +83,9 @@ internal fun Modifier.draggableTouchOverlay(
                 coordinates.size.width.toFloat(), coordinates.size.height.toFloat(),
             ))
             viewportSize = coordinates.findRootCoordinates().size
+            if (editor != null && groupId != null) {
+                editor.updatePosition(groupId, controlBounds.center.y < viewportSize.height / 2f)
+            }
         }
 }
 

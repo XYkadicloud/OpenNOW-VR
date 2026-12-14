@@ -37,19 +37,33 @@ internal fun printedWasteQueueSnapshot(
 internal fun isPrintedWasteQueueFresh(lastUpdatedEpochSeconds: Long, nowEpochMs: Long): Boolean {
     val nowSeconds = nowEpochMs / 1000
     return lastUpdatedEpochSeconds > 0 && lastUpdatedEpochSeconds <= nowSeconds &&
-        lastUpdatedEpochSeconds >= nowSeconds - PRINTEDWASTE_MAX_QUEUE_AGE_SECONDS
+        nowEpochMs - lastUpdatedEpochSeconds * 1000 <= PRINTEDWASTE_MAX_QUEUE_AGE_SECONDS * 1000
 }
 
-/** One policy for recommendations, visible choices, pings, and final launch validation. */
-internal fun selectablePrintedWasteRegionalUrl(
-    zoneId: String,
-    zone: PrintedWasteZone,
-    mapping: Map<String, PrintedWasteServerMappingEntry>,
-    regions: List<StreamRegion>,
+internal fun printedWasteQueueExpiryMs(lastUpdatedEpochSeconds: Long): Long =
+    (lastUpdatedEpochSeconds + PRINTEDWASTE_MAX_QUEUE_AGE_SECONDS) * 1000 + 1
+
+internal enum class PrintedWasteUnavailableReason {
+    MarkedUnavailable,
+    MissingQueueData,
+    InvalidQueueTime,
+    StaleQueueData,
+    MissingServerMapping,
+    MissingRegionalRoute,
+    UnreachableRegionalRoute,
+}
+
+internal fun printedWasteQueueUnavailableReason(
+    zone: PrintedWasteZone?,
+    entry: PrintedWasteServerMappingEntry?,
     nowEpochMs: Long,
-): String? {
-    if (mapping[zoneId]?.nuked == true || !isPrintedWasteQueueFresh(zone.LastUpdated, nowEpochMs)) return null
-    return printedWasteRegionalUrl(zoneId, mapping, regions)
+): PrintedWasteUnavailableReason? = when {
+    entry?.nuked == true -> PrintedWasteUnavailableReason.MarkedUnavailable
+    zone == null -> PrintedWasteUnavailableReason.MissingQueueData
+    zone.LastUpdated <= 0 || zone.LastUpdated > nowEpochMs / 1000 -> PrintedWasteUnavailableReason.InvalidQueueTime
+    !isPrintedWasteQueueFresh(zone.LastUpdated, nowEpochMs) -> PrintedWasteUnavailableReason.StaleQueueData
+    entry?.title.isNullOrBlank() -> PrintedWasteUnavailableReason.MissingServerMapping
+    else -> null
 }
 
 internal fun shouldUsePrintedWasteQueue(

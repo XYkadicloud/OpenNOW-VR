@@ -1,7 +1,9 @@
 package com.opencloudgaming.opennow.vr
 
 import android.util.Log
-import android.view.View
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -53,42 +55,41 @@ fun VrModeHost() {
 private fun VrTheaterHost(settings: VrSettings) {
     // Local holder: survives recompositions of VrTheaterHost, dies with it.
     val holder = remember { VrTheaterHolder() }
+    val frames = checkNotNull(LocalVrFrames.current)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     AndroidView(
         factory = { context ->
             Log.d("VrModeHost", "AndroidView.factory: creating VrTheaterView")
-            VrTheaterView(context).also { view ->
+            VrTheaterView(context, frames).also { view ->
                 holder.view = view
                 Log.d("VrModeHost", "AndroidView.factory: VrTheaterView created; attaching start-on-attach listener")
                 VrSession.onScanQr = { view.scanViewerQrCode() }
                 VrSession.onRecenter = { view.recenter() }
-                // CardboardView.onResume() must run once the GL surface is attached.
-                view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                    override fun onViewAttachedToWindow(attached: View) {
-                        Log.d("VrModeHost", "onViewAttachedToWindow: calling view.start()")
-                        view.removeOnAttachStateChangeListener(this)
-                        view.start()
-                    }
-                    override fun onViewDetachedFromWindow(detached: View) = Unit
-                })
+                view.setResumed(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
             }
         },
         modifier = Modifier.fillMaxSize(),
         update = { view -> view.applySettings(settings) },
     )
 
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            holder.view?.setResumed(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(Unit) {
         onDispose {
             Log.d("VrModeHost", "VrTheaterHost.onDispose: stopping and releasing its own view")
             holder.view?.let { view ->
-                view.stop()
                 view.release()
             }
             holder.view = null
             VrSession.onScanQr = null
             VrSession.onRecenter = null
             VrSession.setMenuOpen(false)
-            VrVideoSurfaceRegistry.clear()
         }
     }
 }

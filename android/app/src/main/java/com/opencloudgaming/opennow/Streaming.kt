@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -22,7 +23,6 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
-import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -247,7 +247,7 @@ class NativeStreamClient(
     private val onFirstVideoFrameRendered: () -> Unit = {},
     private val onStats: (StreamRuntimeStats) -> Unit = {},
     private val onControllerMouseAssistChanged: (Boolean) -> Unit = {},
-) {
+) : TouchOverlayInput {
     private val appContext = context.applicationContext
     private val wifiPerformance = StreamWifiPerformanceLock(appContext)
     private val initialAndroidTvProfile = isAndroidTvProfile(appContext)
@@ -360,9 +360,7 @@ class NativeStreamClient(
     @Volatile
     private var partiallyReliableInputState: DataChannel.State? = null
     private val pendingInputSends = AtomicInteger(0)
-    private val synchronousInputFallback = AtomicBoolean(false)
     private val workerInputSendConfirmed = AtomicBoolean(false)
-    private val directInputSendConfirmed = AtomicBoolean(false)
     private var statsChannel: DataChannel? = null
     private var lastParsedGameFps: Int? = null
     // The host advertises which controller slots use its low-latency gamepad path. Protocol v3
@@ -706,7 +704,9 @@ class NativeStreamClient(
                 override fun onFirstFrameRendered() {
                     firstVideoFrameWatchdog.markRendered()
                     NativeInputDiagnostics.add("video renderer first frame codec=${this@NativeStreamClient.settings.codec}")
-                    scope.launch { onFirstVideoFrameRendered() }
+                    scope.launch {
+                        if (renderer === rendererView && rendererView.acceptingFrames) onFirstVideoFrameRendered()
+                    }
                 }
 
                 override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
@@ -721,12 +721,6 @@ class NativeStreamClient(
                                 "->${videoWidth}x$videoHeight rotation=$rotation keeping transport"
                     }
                     NativeInputDiagnostics.add(resolutionMessage)
-                    if (videoWidth > 0 && videoHeight > 0) {
-                        NativeStreamInputRouter.setDecodedStreamResolution(videoWidth, videoHeight)
-                        // VR theatre screen must match the real decoded frame aspect, otherwise
-                        // the flat 2D quad is stretched and its perspective looks wrong.
-                        VrSession.setVideoAspect(videoWidth, videoHeight)
-                    }
                     if (transition?.isInitial == false) {
                         scope.launch {
                             if (renderer !== rendererView) return@launch
@@ -743,13 +737,12 @@ class NativeStreamClient(
                         }
                     }
                     rendererView.post {
-                        if (
-                            renderer !== rendererView ||
-                            rendererView.width <= 0 ||
-                            rendererView.height <= 0
-                        ) {
-                            return@post
+                        if (renderer !== rendererView) return@post
+                        rendererView.currentDecodedSize()?.let { (width, height) ->
+                            NativeStreamInputRouter.setDecodedStreamResolution(width, height)
+                            VrSession.setVideoAspect(width, height)
                         }
+                        if (rendererView.width <= 0 || rendererView.height <= 0) return@post
                         val nextFixedSizeSurface = shouldUseFixedSizeStreamSurface(
                             videoWidth = videoWidth,
                             videoHeight = videoHeight,
@@ -823,18 +816,18 @@ class NativeStreamClient(
     }
 
     private fun attachRendererSinkIfAvailable(candidate: StreamVideoSurface) {
-        if (renderer !== candidate || candidate.holder.surface?.isValid != true) return
+        if (renderer !== candidate || !candidate.acceptingFrames || candidate.holder.surface?.isValid != true) return
         val track = videoTrack ?: return
         val generation = transportGeneration
         enqueueNativeLifecycleOperation("renderer-sink-attach") {
-            if (
-                activePeerConnection(generation) == null ||
-                videoTrack !== track ||
-                renderer !== candidate
-            ) {
-                return@enqueueNativeLifecycleOperation
+            val attached = rendererSinkLifecycle.requestAttach {
+                activePeerConnection(generation) != null &&
+                    videoTrack === track &&
+                    renderer === candidate &&
+                    candidate.acceptingFrames &&
+                    candidate.holder.surface.isValid
             }
-            if (!rendererSinkLifecycle.requestAttach()) return@enqueueNativeLifecycleOperation
+            if (!attached) return@enqueueNativeLifecycleOperation
             firstVideoFrameWatchdog.reset()
             track.addSink(candidate)
             recordStreamDiagnostic("video renderer sink attached")
@@ -861,20 +854,12 @@ class NativeStreamClient(
     }
 
     private fun prepareRendererForRelease(candidate: StreamVideoSurface) {
+        candidate.prepareForRelease()
         if (renderer === candidate) {
             detachRendererSink(candidate)
         }
         rendererSurfaceCallback?.let(candidate::removeSurfaceCallback)
         rendererSurfaceCallback = null
-        candidate.hideSurfaceBeforeRelease()
-    }
-
-    private fun StreamVideoSurface.hideSurfaceBeforeRelease() {
-        // SurfaceView frames are composited in a separate native layer. Hide that
-        // layer before tearing down WebRTC so a stale/pre-frame buffer cannot remain
-        // above the next Compose screen while SurfaceFlinger processes the detach.
-        alpha = 0f
-        visibility = View.GONE
     }
 
     fun updateRendererSettings(settings: StreamSettings) {
@@ -918,20 +903,16 @@ class NativeStreamClient(
     }
 
     /**
-     * Applies every mid-session-adjustable setting in one call so overlay and settings-screen
-     * changes reach the renderer, the haptics advertisement, and the input router together. All
-     * three setters are idempotent (guarded on value change), so this is safe to invoke from any
-     * LaunchedEffect keyed on the relevant fields — including on every AndroidView update.
+     * Applies live mouse, sharpening, and haptics settings. Both setters are idempotent, so this
+     * is safe to call on every AndroidView update.
      */
     fun applyLiveSettings(
         rendererSettings: StreamSettings,
         vibrationEnabled: Boolean,
         hapticsOutput: HapticsOutputPreference,
-        stretchToFit: Boolean,
     ) {
         updateRendererSettings(rendererSettings)
         updateHapticsSettings(vibrationEnabled, hapticsOutput)
-        NativeStreamInputRouter.setStretchToFit(stretchToFit)
     }
 
     fun updateControllerMouseAssistAutoArm(enabled: Boolean) {
@@ -1216,19 +1197,20 @@ class NativeStreamClient(
         // Compose. Consuming them here makes queue/desktop UI look completely unresponsive.
         val inputReady = hasReadyInputChannel()
         val controllerInput = event.isControllerInputDevice()
+        val controllerKeyCode = GamepadButtonMapping.resolveKeyCode(event.keyCode, event.scanCode, controllerInput)
         val receivedAtMs = SystemClock.uptimeMillis()
         if (!inputReady) {
-            if (controllerInput) recordControllerKey(event, receivedAtMs, ready = false, routed = false, handled = false)
+            if (controllerInput) recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = false, routed = false, handled = false)
             return false
         }
-        if (NativeStreamInputRouter.shouldRouteKeyAsGamepad(controllerInput, event.keyCode)) {
-            val handled = dispatchGamepadKey(event)
-            recordControllerKey(event, receivedAtMs, ready = true, routed = true, handled = handled)
+        if (NativeStreamInputRouter.shouldRouteKeyAsGamepad(controllerInput, controllerKeyCode)) {
+            val handled = dispatchGamepadKey(event, controllerKeyCode)
+            recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = true, routed = true, handled = handled)
             if (handled) return true
         } else if (controllerInput) {
-            // Numbered/unknown buttons can miss the gamepad router entirely. Preserve their
-            // scan codes too; otherwise the very buttons requiring a compatibility fix vanish.
-            recordControllerKey(event, receivedAtMs, ready = true, routed = false, handled = false)
+            val consume = NativeStreamInputRouter.shouldConsumeUnmappedGamepadButton(controllerInput, event.keyCode)
+            recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = true, routed = false, handled = consume)
+            if (consume) return true
         }
         val hardwareKeyboard = event.isHardwareKeyboardSource()
         val remappedKeyCode = if (hardwareKeyboard) physicalInputSettings.keyboardKeyCode(event.keyCode) else event.keyCode
@@ -1401,15 +1383,14 @@ class NativeStreamClient(
             return immediate?.let(::sendNativeTouchBatch) ?: true
         }
 
-        // A final pending position must reach the ordered channel before the lift/cancel edge.
+        // Offer the final pending position before the edge on the same ordered channel.
         val pendingMove = synchronized(nativeTouchMoveLock) {
             nativeTouchMoveFlushJob?.cancel()
             nativeTouchMoveFlushJob = null
             nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime())
         }
-        // The pending absolute position is sent before the edge below on the same ordered channel,
-        // so the host cannot observe a lift before the last drag position.
-        if (pendingMove != null && !sendNativeTouchBatch(pendingMove)) return false
+        // A failed MOVE must not suppress a lift or cancel. The edge carries its own position.
+        pendingMove?.let(::sendNativeTouchBatch)
         return sendNativeTouchBatch(touches)
     }
 
@@ -2022,7 +2003,7 @@ class NativeStreamClient(
     }
 
     private suspend fun sendTextLocked(text: String, generation: Int) {
-        for (chunk in streamKeyboardInputChunks(text, physicalSymbols = settings.keyboardLayout == "en-US")) {
+        for (chunk in streamKeyboardInputChunks(text, settings.keyboardLayout)) {
             when (chunk) {
                 is StreamKeyboardInputChunk.Text -> inputEncoder.encodeTextInput(chunk.value).forEach { packet ->
                     if (!sendTextPacketWithRetry(packet, generation)) return
@@ -2030,17 +2011,13 @@ class NativeStreamClient(
                 StreamKeyboardInputChunk.SpaceKey -> {
                     if (!sendTextKeyStroke(KeyEvent.KEYCODE_SPACE, generation)) return
                 }
-                is StreamKeyboardInputChunk.SymbolKey -> {
-                    if (!sendTextSymbolKeyStroke(chunk.char, generation)) return
+                is StreamKeyboardInputChunk.PrintableKey -> {
+                    val sent = sendStreamKeyboardPrintableKeyStroke(chunk.spec) { payload, pressed ->
+                        sendKeyboardPayloadWithRetry(payload, pressed, generation)
+                    }
+                    if (!sent) return
                 }
             }
-        }
-    }
-
-    private suspend fun sendTextSymbolKeyStroke(char: Char, generation: Int): Boolean {
-        val spec = InputEncoder.mapTextCharToKeySpec(char) ?: return false
-        return sendStreamKeyboardSymbolKeyStroke(spec) { payload, pressed ->
-            sendKeyboardPayloadWithRetry(payload, pressed, generation)
         }
     }
 
@@ -2171,12 +2148,15 @@ class NativeStreamClient(
         )
     }
 
+    override fun setVirtualMouseButtonFromSource(button: Int, sourceId: String, pressed: Boolean): Boolean =
+        setVirtualMouseButtonFromSource(button, sourceId, pressed, sendPartiallyReliableCopy = true)
+
     /** Shares button edges between physical mice, the keyboard overlay, touchpad, and synthesized clicks. */
     fun setVirtualMouseButtonFromSource(
         button: Int,
         sourceId: String,
         pressed: Boolean,
-        sendPartiallyReliableCopy: Boolean = true,
+        sendPartiallyReliableCopy: Boolean,
     ): Boolean {
         if (button !in 1..3) return false
         return mouseButtonPressSources.update(button, sourceId, pressed) { edgePressed ->
@@ -2264,12 +2244,12 @@ class NativeStreamClient(
         return sent
     }
 
-    fun setVirtualButton(buttonMask: Int, pressed: Boolean) {
+    override fun setVirtualButton(buttonMask: Int, pressed: Boolean) {
         setVirtualButtonFromSource(buttonMask, "primary-$buttonMask", pressed)
     }
 
     /** Keeps duplicate movable buttons from releasing an action another finger still holds. */
-    fun setVirtualButtonFromSource(buttonMask: Int, sourceId: String, pressed: Boolean) {
+    override fun setVirtualButtonFromSource(buttonMask: Int, sourceId: String, pressed: Boolean) {
         val sources = virtualButtonPressSources.getOrPut(buttonMask) { mutableSetOf() }
         val wasEffectivelyPressed = sources.isNotEmpty()
         val changed = if (pressed) sources.add(sourceId) else sources.remove(sourceId)
@@ -2339,12 +2319,12 @@ class NativeStreamClient(
         }
     }
 
-    fun setVirtualTrigger(left: Boolean, pressed: Boolean) {
+    override fun setVirtualTrigger(left: Boolean, pressed: Boolean) {
         setVirtualTriggerFromSource(left, if (left) "primary-left" else "primary-right", pressed)
     }
 
     /** Trigger equivalent of [setVirtualButtonFromSource]. */
-    fun setVirtualTriggerFromSource(left: Boolean, sourceId: String, pressed: Boolean) {
+    override fun setVirtualTriggerFromSource(left: Boolean, sourceId: String, pressed: Boolean) {
         val sources = if (left) virtualLeftTriggerPressSources else virtualRightTriggerPressSources
         val wasEffectivelyPressed = sources.isNotEmpty()
         val changed = if (pressed) sources.add(sourceId) else sources.remove(sourceId)
@@ -2366,11 +2346,11 @@ class NativeStreamClient(
         )
     }
 
-    fun setVirtualLeftStick(x: Float, y: Float) {
+    override fun setVirtualLeftStick(x: Float, y: Float) {
         setVirtualLeftStickFromSource("primary-left-stick", x, y)
     }
 
-    fun setVirtualLeftStickFromSource(sourceId: String, x: Float, y: Float) {
+    override fun setVirtualLeftStickFromSource(sourceId: String, x: Float, y: Float) {
         // The touch surface already applied the user's joystick dead zone. Applying another
         // fixed dead zone here makes small movements unresponsive even when it is set to zero.
         val input = virtualLeftStickSources.update(sourceId, virtualStickAxis(x), virtualStickAxis(y))
@@ -2392,7 +2372,7 @@ class NativeStreamClient(
     }
 
     /** Keyboard equivalent of the source-aware virtual gamepad APIs used by extra buttons. */
-    fun setVirtualKeyboardKeyFromSource(keyCode: Int, sourceId: String, pressed: Boolean) {
+    override fun setVirtualKeyboardKeyFromSource(keyCode: Int, sourceId: String, pressed: Boolean) {
         val payload = InputEncoder.mapKeyboardPayload(keyCode, unicode = 0, scanCode = 0) ?: return
         val sources = virtualKeyboardPressSources.getOrPut(keyCode) { mutableSetOf() }
         val wasEffectivelyPressed = sources.isNotEmpty()
@@ -2409,7 +2389,7 @@ class NativeStreamClient(
         }
     }
 
-    fun setVirtualRightStick(x: Float, y: Float) {
+    override fun setVirtualRightStick(x: Float, y: Float) {
         val normalizedX = virtualStickAxis(x)
         val normalizedY = virtualStickAxis(y)
         if (controllerMouseEmulationActive) {
@@ -2632,6 +2612,11 @@ class NativeStreamClient(
         recordStreamDiagnostic(
             "transport start generation=$generation reconnectAttempts=$reconnectAttempts session=${streamDiagnosticId(session.sessionId)} iceServers=${session.iceServers.size} media=${session.mediaConnectionInfo?.let { "${it.ip}:${it.port}" } ?: "unknown"}",
         )
+        session.nvstTransportOptInError(settings)?.let { message ->
+            recordStreamDiagnostic("native allocation rejected: NVST is disabled")
+            failStream(message, generation)
+            return
+        }
         if (session.usesNvstTransport(settings)) {
             recordStreamDiagnostic(
                 "native transport selected experimentalNvst=${settings.experimentalNvst} " +
@@ -2968,7 +2953,7 @@ class NativeStreamClient(
                         // microphone sender remains valid through transport teardown.
                         val transceivers = active.transceivers
                         applyVideoCodecPreferences(transceivers)
-                        attachMicrophoneTrack(active, transceivers)
+                        attachMicrophoneTrack(preferred, transceivers)
                         active.createAnswer(
                             object : SimpleSdpObserver() {
                                 override fun onCreateSuccess(description: SessionDescription?) {
@@ -3129,7 +3114,7 @@ class NativeStreamClient(
 
     @Synchronized
     private fun attachMicrophoneTrack(
-        pc: PeerConnection,
+        offer: String,
         transceivers: List<RtpTransceiver>,
     ) {
         val permissionGranted = ContextCompat.checkSelfPermission(
@@ -3144,6 +3129,28 @@ class NativeStreamClient(
         }
 
         releaseMicrophoneTrack()
+        val mid = SdpTools.microphoneUplinkMid(offer)
+        val transceiver = mid?.let { offeredMid ->
+            transceivers.firstOrNull { it.mid == offeredMid && it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+        }
+        if (transceiver == null) {
+            recordStreamDiagnostic("microphone not attached: no offered audio transceiver can receive microphone audio")
+            return
+        }
+
+        val canSend = when (transceiver.direction) {
+            RtpTransceiver.RtpTransceiverDirection.RECV_ONLY ->
+                transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+            RtpTransceiver.RtpTransceiverDirection.INACTIVE ->
+                transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+            RtpTransceiver.RtpTransceiverDirection.STOPPED -> false
+            else -> true
+        }
+        if (!canSend) {
+            recordStreamDiagnostic("microphone not attached: unable to enable sending on mid=$mid")
+            return
+        }
+
         val audioConstraints = MediaConstraints().apply {
             optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
             optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
@@ -3154,41 +3161,16 @@ class NativeStreamClient(
         val track = requireNotNull(factory).createAudioTrack(MICROPHONE_TRACK_ID, source)
         track.setEnabled(!microphoneMuted)
 
-        val audioTransceivers = transceivers.filter {
-            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO ||
-                it.receiver?.track()?.kind() == MediaStreamTrack.AUDIO_TRACK_KIND
+        val sender = transceiver.sender
+        val attached = try {
+            sender.setStreams(listOf(MICROPHONE_STREAM_ID))
+            sender.setTrack(track, false)
+        } catch (error: IllegalStateException) {
+            if (!isDisposedRtpSenderFailure(error)) throw error
+            recordStreamDiagnostic("microphone sender was disposed during attachment")
+            false
         }
-        val transceiver = audioTransceivers.firstOrNull { it.mid == GFN_MICROPHONE_MID }
-            ?: audioTransceivers.firstOrNull {
-                it.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY &&
-                    it.sender?.track() == null
-            }
-            ?: audioTransceivers.firstOrNull { it.sender?.track() == null }
-
-        val sender = if (transceiver != null) {
-            when (transceiver.direction) {
-                RtpTransceiver.RtpTransceiverDirection.RECV_ONLY ->
-                    transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                RtpTransceiver.RtpTransceiverDirection.INACTIVE ->
-                    transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
-                else -> Unit
-            }
-            transceiver.sender.apply {
-                setStreams(listOf(MICROPHONE_STREAM_ID))
-            }.takeIf { sender ->
-                runCatching { sender.setTrack(track, false) }
-                    .onFailure { error ->
-                        if (error is IllegalStateException && isDisposedRtpSenderFailure(error)) {
-                            recordStreamDiagnostic("microphone sender was disposed during setTrack attachment")
-                        } else throw error
-                    }
-                    .getOrDefault(false)
-            }
-        } else {
-            pc.addTrack(track, listOf(MICROPHONE_STREAM_ID))
-        }
-
-        if (sender == null) {
+        if (!attached) {
             track.dispose()
             source.dispose()
             recordStreamDiagnostic("microphone sender attachment failed")
@@ -3199,7 +3181,7 @@ class NativeStreamClient(
         microphoneSender = sender
         audioDeviceModule.setMicrophoneMute(microphoneMuted)
         recordStreamDiagnostic(
-            "microphone track attached mid=${transceiver?.mid ?: "new"} direction=${transceiver?.direction?.name ?: "new"} muted=$microphoneMuted",
+            "microphone track attached mid=$mid direction=${transceiver.direction.name} muted=$microphoneMuted",
         )
     }
 
@@ -3743,7 +3725,6 @@ class NativeStreamClient(
         externalMouseMoveSentLogged = false
         externalMouseCapturedMoveSentLogged = false
         workerInputSendConfirmed.set(false)
-        directInputSendConfirmed.set(false)
         NativeInputDiagnostics.addRetained(
             key = "protocol",
             message = "input handshake protocol=$version bytes=$size",
@@ -3779,25 +3760,37 @@ class NativeStreamClient(
     private fun startGamepadKeepalive() {
         gamepadKeepaliveJob?.cancel()
         gamepadKeepaliveJob = scope.launch {
-            var connectedScanCountdown = 0
-            primeConnectedGamepadState(reason = "keepalive start")
-            while (true) {
-                delay(100L)
-                connectedScanCountdown -= 1
-                if (connectedScanCountdown <= 0) {
-                    connectedScanCountdown = 10
-                    refreshConnectedPhysicalControllers()
+            val inputManager = appContext.getSystemService(InputManager::class.java)
+            val listener = object : InputManager.InputDeviceListener {
+                override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedPhysicalControllers()
+                override fun onInputDeviceRemoved(deviceId: Int) = refreshConnectedPhysicalControllers()
+                override fun onInputDeviceChanged(deviceId: Int) = refreshConnectedPhysicalControllers()
+            }
+            // This coroutine runs on Main, so connection changes and input dispatch share a thread.
+            inputManager?.registerInputDeviceListener(listener, null)
+            try {
+                primeConnectedGamepadState(reason = "keepalive start")
+                var connectedScanCountdown = 10
+                while (true) {
+                    delay(100L)
+                    connectedScanCountdown -= 1
+                    if (connectedScanCountdown <= 0) {
+                        connectedScanCountdown = 10
+                        refreshConnectedPhysicalControllers()
+                    }
+                    if (
+                        shouldSendGamepadKeepalive(
+                            hasControllerState = hasAnyControllerState(),
+                            hasActiveControllerInput = hasActiveControllerInput(),
+                            touchMouseEnabled = touchMouseEnabled,
+                        )
+                    ) {
+                        sendCurrentGamepadState()
+                    }
+                    updateHapticsAdvertisement()
                 }
-                if (
-                    shouldSendGamepadKeepalive(
-                        hasControllerState = hasAnyControllerState(),
-                        hasActiveControllerInput = hasActiveControllerInput(),
-                        touchMouseEnabled = touchMouseEnabled,
-                    )
-                ) {
-                    sendCurrentGamepadState()
-                }
-                updateHapticsAdvertisement()
+            } finally {
+                inputManager?.unregisterInputDeviceListener(listener)
             }
         }
     }
@@ -4299,15 +4292,22 @@ class NativeStreamClient(
         return sent
     }
 
-    private fun recordControllerKey(event: KeyEvent, receivedAtMs: Long, ready: Boolean, routed: Boolean, handled: Boolean) {
+    private fun recordControllerKey(
+        event: KeyEvent,
+        controllerKeyCode: Int,
+        receivedAtMs: Long,
+        ready: Boolean,
+        routed: Boolean,
+        handled: Boolean,
+    ) {
         if (event.repeatCount != 0) return
         NativeInputDiagnostics.controllerSample(
             key = "controller.raw-key.${event.deviceId}.${event.keyCode}.${event.scanCode}.${event.action}.$ready.$routed.$handled",
             history = true,
         ) {
-            val baseMask = GamepadButtonMapping.maskForKeyCode(event.keyCode, controllerActivation = true)
+            val baseMask = GamepadButtonMapping.maskForKeyCode(controllerKeyCode, controllerActivation = true)
             val mappedMask = baseMask?.let(physicalInputSettings::buttonMask)
-            val trigger = when (event.keyCode) {
+            val trigger = when (controllerKeyCode) {
                 KeyEvent.KEYCODE_BUTTON_L2 -> "left"
                 KeyEvent.KEYCODE_BUTTON_R2 -> "right"
                 else -> "none"
@@ -4327,14 +4327,11 @@ class NativeStreamClient(
         }
     }
 
-    private fun dispatchGamepadKey(event: KeyEvent): Boolean {
+    private fun dispatchGamepadKey(event: KeyEvent, keyCode: Int): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
         val pressed = event.action == KeyEvent.ACTION_DOWN
-        val controllerInputDevice = event.isControllerInputDevice()
-        val mask = GamepadButtonMapping.maskForKeyCode(
-            event.keyCode,
-            controllerActivation = controllerInputDevice,
-        )?.let(physicalInputSettings::buttonMask)
+        val mask = GamepadButtonMapping.maskForKeyCode(keyCode, controllerActivation = true)
+            ?.let(physicalInputSettings::buttonMask)
         if (mask != null) {
             activeControllerId = controllerIdFor(event)
             if (!physicalControllerActive) {
@@ -4357,7 +4354,7 @@ class NativeStreamClient(
             }
             return sent
         }
-        when (event.keyCode) {
+        when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_L2 -> {
                 activeControllerId = controllerIdFor(event)
                 if (!physicalControllerActive) {
@@ -4722,16 +4719,8 @@ class NativeStreamClient(
             }
             return false
         }
-        // WebRTC normally accepts sends from the dedicated input worker. A small set of Android
-        // WebRTC builds instead returns false there without throwing; the old code ignored that
-        // Boolean and continued reporting every packet as sent. Fall back to the caller only after
-        // an observed worker rejection, and only after the old worker queue has drained so packet
-        // ordering is preserved. The direct fallback deliberately uses the cached OPEN state above
-        // and calls only send(), avoiding the state()/bufferedAmount() JNI calls implicated in the
-        // original input-dispatch ANR.
-        if (synchronousInputFallback.get() && pendingInputSends.get() == 0) {
-            return sendInputSynchronously(queuedChannel, bytes, partiallyReliable, resultDiagnosticKey)
-        }
+        // A rejected send is a transport failure, not permission to use the UI thread. Keep
+        // subsequent packets on this same bounded worker queue even after a send fails.
         val pending = pendingInputSends.incrementAndGet()
         if (pending > MAX_PENDING_INPUT_SENDS) {
             pendingInputSends.decrementAndGet()
@@ -4846,13 +4835,12 @@ class NativeStreamClient(
                     )
                 }
             } else {
-                synchronousInputFallback.set(true)
                 NativeInputDiagnostics.retainThrottled(
                     key = "input.last-send-error",
                     minimumIntervalMs = INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS,
                 ) {
                     "input send rejected path=worker requestedPartial=$partiallyReliable " +
-                        "bytes=${bytes.size}; directFallback=true"
+                        "bytes=${bytes.size}"
                 }
             }
         }.onFailure { error ->
@@ -4861,7 +4849,6 @@ class NativeStreamClient(
                     "path=worker reason=${error.javaClass.simpleName} requestedPartial=$partiallyReliable"
                 }
             }
-            synchronousInputFallback.set(true)
             NativeInputDiagnostics.retainThrottled(
                 key = "input.last-send-error",
                 minimumIntervalMs = INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS,
@@ -4872,56 +4859,21 @@ class NativeStreamClient(
         }
     }
 
-    private fun sendInputSynchronously(
-        channel: DataChannel,
-        bytes: ByteArray,
-        partiallyReliable: Boolean,
-        resultDiagnosticKey: String? = null,
-    ): Boolean = runCatching {
-        restampProtocolV3OuterTimestamp(bytes)
-        channel.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap(bytes), true))
-    }.fold(
-        onSuccess = { accepted ->
-            resultDiagnosticKey?.let { key ->
-                NativeInputDiagnostics.retainResult(key, accepted) {
-                    "path=direct-fallback requestedPartial=$partiallyReliable"
-                }
-            }
-            if (accepted) {
-                if (directInputSendConfirmed.compareAndSet(false, true)) {
-                    NativeInputDiagnostics.addRetained(
-                        key = "input.send-path",
-                        message = "input data channel accepted path=direct-fallback requestedPartial=$partiallyReliable " +
-                            "bytes=${bytes.size}",
-                    )
-                }
-            } else {
-                NativeInputDiagnostics.retainThrottled(
-                    key = "input.last-send-error",
-                    minimumIntervalMs = INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS,
-                ) {
-                    "input send rejected path=direct-fallback requestedPartial=$partiallyReliable " +
-                        "bytes=${bytes.size}"
-                }
-            }
-            accepted
-        },
-        onFailure = { error ->
-            resultDiagnosticKey?.let { key ->
-                NativeInputDiagnostics.retainResult(key, succeeded = false) {
-                    "path=direct-fallback reason=${error.javaClass.simpleName} requestedPartial=$partiallyReliable"
-                }
-            }
-            NativeInputDiagnostics.retainThrottled(
-                key = "input.last-send-error",
-                minimumIntervalMs = INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS,
+    /** A VR overlay can consume every remaining UP or axis sample, including a stick release. */
+    internal fun releaseVrGamepads() {
+        releaseControllerMouseButtons()
+        resetGamepadStateBurstLimiter()
+        physicalGamepadStates.forEachIndexed { id, pad ->
+            if (pad.buttons != 0 || pad.hatButtons != 0 || pad.leftTrigger != 0 || pad.rightTrigger != 0 ||
+                pad.leftStickX != 0 || pad.leftStickY != 0 || pad.rightStickX != 0 || pad.rightStickY != 0 ||
+                pad.leftTriggerButtonPressed || pad.rightTriggerButtonPressed || pad.steamOverlayChordReleaseJob != null
             ) {
-                "input send failed path=direct-fallback requestedPartial=$partiallyReliable " +
-                    "bytes=${bytes.size} error=${error.javaClass.simpleName}"
+                pad.reset()
+                sendCurrentGamepadState(id)
             }
-            false
-        },
-    )
+        }
+        clearPhysicalControllerInputState()
+    }
 
     private fun clearPhysicalControllerInputState() {
         physicalControllerActive = false
@@ -5313,6 +5265,9 @@ class NativeStreamClient(
     private fun controllerIdFor(event: MotionEvent): Int = controllerIdFor(event.deviceId)
 
     private fun controllerIdFor(deviceId: Int): Int {
+        // Device callbacks and the keepalive scan reconcile slots. Avoid enumerating every
+        // Android input device from the UI thread for each event from an established controller.
+        if (deviceId >= 0) controllerSlots[deviceId]?.let { return it }
         val connectedDevices = connectedControllerDevices()
         val connectedDeviceIds = connectedDevices.mapTo(mutableSetOf()) { it.id }
         val assignment = AndroidControllerSlotRegistry.assign(
@@ -5465,10 +5420,12 @@ class NativeStreamClient(
             ((source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD ||
                 InputDevice.getDevice(deviceId)?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC)
 
-    private fun MotionEvent.isGamepadMotionEvent(): Boolean =
-        isFromSource(InputDevice.SOURCE_JOYSTICK) ||
-            isFromSource(InputDevice.SOURCE_GAMEPAD) ||
-            (AndroidControllerInput.isControllerEvent(source, deviceId) && !isMouseLikePointer())
+    private fun MotionEvent.isGamepadMotionEvent(): Boolean {
+        val controllerSource = AndroidControllerInput.hasControllerSource(source)
+        if (controllerSource && deviceId in controllerSlots) return true
+        return (controllerSource || !isMouseLikePointer()) &&
+            AndroidControllerInput.isControllerEvent(source, deviceId)
+    }
 
     private fun KeyEvent.isControllerInputDevice(): Boolean =
         AndroidControllerInput.isControllerEvent(source, deviceId)

@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -228,7 +228,10 @@ internal fun DeveloperOptionsPanel(state: OpenNowUiState, viewModel: OpenNowView
                 label = stringResource(R.string.dev_reset_interface),
                 value = stringResource(R.string.dev_reset_interface_desc),
                 actionLabel = stringResource(R.string.dev_action_reset),
-                onClick = { update({ it.resettingInterface() }, context.getString(R.string.dev_toast_interface)) },
+                onClick = {
+                    viewModel.resetInterfaceSettings()
+                    Toast.makeText(context, R.string.dev_toast_interface, Toast.LENGTH_SHORT).show()
+                },
             )
         }
 

@@ -117,14 +117,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.opencloudgaming.opennow.vr.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import com.opencloudgaming.opennow.vr.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -192,6 +192,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
@@ -270,7 +271,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
+import com.opencloudgaming.opennow.vr.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
@@ -325,7 +326,6 @@ internal val TopBarCompactControlHeight = 30.dp
 internal const val DEVICE_LOGIN_SIDE_BY_SIDE_MIN_WIDTH_DP = 520
 internal const val COMPACT_STREAM_DEVICE_STATUS_REFRESH_MS = 5_000L
 internal const val QUEUE_POSITION_VISUAL_SETTLE_MS = 1100L
-internal const val ACTIVE_STREAM_MODE_NOTICE_DURATION_MS = 8_000L
 internal const val STREAM_NETWORK_NOTICE_DURATION_MS = 12_000L
 internal val UiAccent.color: Color
     get() = when (this) {
@@ -556,7 +556,7 @@ fun OpenNowApp(
     viewModel: OpenNowViewModel,
     onMicrophoneCaptureActiveChange: (Boolean) -> Unit = {},
 ) {
-    val actualState by viewModel.state.collectAsStateWithLifecycle()
+    val actualState by viewModel.screenState.collectAsStateWithLifecycle()
     val state = rememberDemoPresentation(actualState)
     CompositionLocalProvider(LocalDemoMode provides actualState.settings.demoMode) {
         OpenNowAppContent(viewModel, state, onMicrophoneCaptureActiveChange)
@@ -620,6 +620,7 @@ private fun OpenNowAppContent(
     val showUpdatePrompt = updatePromptKey != null &&
         updatePromptKey != hiddenUpdatePromptKey &&
         !showSetupFlow &&
+        !state.boosteroid.signingIn &&
         !showSessionReport &&
         !showCompletedSessionBugReport &&
         !diagnosticDialogVisible &&
@@ -632,7 +633,7 @@ private fun OpenNowAppContent(
         !showSessionReport &&
         !showCompletedSessionBugReport &&
         !diagnosticDialogVisible &&
-        state.deviceLoginPrompt == null &&
+        state.deviceLoginPrompt == null && !state.boosteroid.signingIn &&
         state.pendingStoreChoiceGame == null &&
         state.pendingMembershipNotice == null &&
         state.pendingPrintedWasteGame == null &&
@@ -769,7 +770,7 @@ private fun OpenNowAppContent(
         physicalControllerConnected = physicalControllerConnected,
         runtimeCodecReport = state.codecReport,
     ) {
-        SpaceUiTheme(enabled = state.settings.experimentalSpaceUi && state.authSession != null && !showSetupFlow && (state.page != AppPage.Stream || state.pendingStoreChoiceGame != null || state.pendingPrintedWasteGame != null),
+        SpaceUiTheme(enabled = state.settings.experimentalSpaceUi && state.hasCloudAccount && !showSetupFlow && (state.page != AppPage.Stream || state.pendingStoreChoiceGame != null || state.pendingPrintedWasteGame != null),
             physicalControllerConnected = physicalControllerConnected) {
             val primaryColor = MaterialTheme.colorScheme.primary
             CompositionLocalProvider(
@@ -805,7 +806,7 @@ private fun OpenNowAppContent(
                     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
                         when {
                             showSetupFlow -> SetupFlowScreen(state = state, viewModel = viewModel)
-                            state.authSession != null -> MainShell(
+                            state.hasCloudAccount -> MainShell(
                                 state = state,
                                 viewModel = viewModel,
                                 musicControl = musicControl,
@@ -813,6 +814,37 @@ private fun OpenNowAppContent(
                             )
                             else -> LoginScreen(state, viewModel)
                         }
+                    }
+                    state.boosteroid.loginPrompt?.let { prompt ->
+                        LaunchedEffect(prompt.verificationUri, state.androidTvProfile) {
+                            if (!state.androidTvProfile) openExternalUrl(context, prompt.verificationUri)
+                        }
+                        AlertDialog(
+                            onDismissRequest = viewModel::cancelBoosteroidSignIn,
+                            title = { Text(stringResource(R.string.action_sign_in)) },
+                            text = {
+                                DeviceLoginPanel(
+                                    prompt = prompt,
+                                    phase = stringResource(R.string.boosteroid_waiting_for_sign_in),
+                                    onCancel = viewModel::cancelBoosteroidSignIn,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    qrMaxSize = 175.dp,
+                                )
+                            },
+                            confirmButton = {},
+                        )
+                    }
+                    state.boosteroid.error?.let { message ->
+                        AlertDialog(
+                            onDismissRequest = viewModel::dismissBoosteroidError,
+                            title = { Text(stringResource(R.string.app_name)) },
+                            text = { Text(stringResource(message)) },
+                            confirmButton = {
+                                TextButton(onClick = viewModel::dismissBoosteroidError) {
+                                    Text(stringResource(R.string.action_ok))
+                                }
+                            },
+                        )
                     }
                     if (spaceUiEnableConfirmationPending) {
                         SpaceUiEnableDialog(
@@ -922,15 +954,16 @@ private fun OpenNowAppContent(
                             pendingChangelogs = emptyList()
                         }
                     }
-                    if (!messageCheckBlocked && !showSetupFlow && !showUpdatePrompt && !showChangelogPrompt && !showSessionReport &&
+                    if (!messageCheckBlocked && !showUpdatePrompt && !showChangelogPrompt && !showSessionReport &&
                         !showCompletedSessionBugReport && !diagnosticDialogVisible &&
                         state.deviceLoginPrompt == null && state.pendingStoreChoiceGame == null &&
                         state.pendingMembershipNotice == null && state.pendingPrintedWasteGame == null &&
                         !state.pendingGfnMembershipActivation &&
                         state.pendingBatteryOptimizationLaunch == null && state.pendingLaunchRecovery == null &&
                         state.error == null && !state.loginToolsVisible) {
-                        state.appMessage?.let { message ->
+                        if (!showSetupFlow) state.appMessage?.let { message ->
                             AlertDialog(
+                                textHandlesScroll = true,
                                 onDismissRequest = {},
                                 title = { Text(message.title) },
                                 text = {
@@ -953,7 +986,7 @@ private fun OpenNowAppContent(
                     }
                     UselessMascotOverlay(
                         settings = state.settings,
-                        allowed = !showSetupFlow && state.authSession != null &&
+                        allowed = !showSetupFlow && state.hasCloudAccount &&
                             state.streamStatus != "streaming" && state.streamStatus != "connecting",
                     )
                     DiagnosticShareDialog(
@@ -976,6 +1009,8 @@ private fun MainShell(
 ) {
     val context = LocalContext.current
     val inStream = state.page == AppPage.Stream
+    val vrEnabled by VrSession.enabled.collectAsStateWithLifecycle()
+    val vrShell = vrEnabled && !inStream
     val streamingActive = inStream && state.streamStatus != "idle"
     val modalPickerOpen = state.pendingPrintedWasteGame != null ||
         state.pendingStoreChoiceGame != null ||
@@ -986,12 +1021,10 @@ private fun MainShell(
     val tvProfile = state.androidTvProfile
     val physicalControllerConnected = rememberPhysicalControllerConnected(enabled = !inStream)
     val spaceUi = shouldUseSpaceUi(state.settings.experimentalSpaceUi, state.page)
-    // OpenNOW-VR: the phone main screen ALWAYS uses the original phone HomeScreen.
-    // The console/TV-style UI was removed from the build because it renders incorrectly on phones.
-    // A non-compiling copy is kept under docs/ui-reference/ as a visual reference for the VR overlay.
+    // Save the two presentations independently while sharing the catalog and session state.
     val spaceUiStateHolder = rememberSaveableStateHolder()
-    val navAudioController = remember(context) { AndroidNerdAudioController(context.applicationContext) }
     var visibleSearchTarget by remember { mutableStateOf<SearchTarget?>(null) }
+    val navAudioController = remember(context) { AndroidNerdAudioController(context.applicationContext) }
     var settingsSearchQuery by remember { mutableStateOf("") }
     var settingsDetailRouteOpen by remember { mutableStateOf(false) }
     var settingsBackRequestToken by remember { mutableStateOf(0) }
@@ -1055,7 +1088,7 @@ private fun MainShell(
         viewModel.clearSelectedGame()
     }
     BackHandler(
-        enabled = (spaceUi || tvProfile || physicalControllerConnected) &&
+        enabled = (vrShell || spaceUi || tvProfile || physicalControllerConnected) &&
             !inStream &&
             state.selectedGame == null &&
             !modalPickerOpen &&
@@ -1091,7 +1124,7 @@ private fun MainShell(
         }
         // A chosen app wallpaper stays visible through Settings as well as Store and Library.
         // Stream surfaces remain opaque so custom art can never compete with video or overlays.
-        val wallpaperVisible = !spaceUi && shouldShowAppWallpaper(state.page, inStream, state.settings)
+        val wallpaperVisible = !vrShell && !spaceUi && shouldShowAppWallpaper(state.page, inStream, state.settings)
         if (wallpaperVisible) {
             CatalogWallpaperBackdrop(
                 settings = state.settings,
@@ -1099,15 +1132,15 @@ private fun MainShell(
                 width = maxWidth,
                 height = maxHeight,
             )
-        } else if (!inStream && !spaceUi && state.settings.ambientBackgroundEnabled) {
+        } else if (!vrShell && !inStream && !spaceUi && state.settings.ambientBackgroundEnabled) {
             AmbientBackground()
         }
 
         Scaffold(
             containerColor = Color.Transparent,
-            contentWindowInsets = if (streamingActive || tvProfile || (spaceUi && horizontalChrome)) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+            contentWindowInsets = if (vrShell || streamingActive || tvProfile || (spaceUi && horizontalChrome)) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             bottomBar = {
-                if (!inStream && !showNavigationRail && !spaceUi) {
+                if (!vrShell && !inStream && !showNavigationRail && !spaceUi) {
                     Column {
                         if (showMinimizedQueueDock) {
                             MinimizedQueueDock(
@@ -1170,7 +1203,18 @@ private fun MainShell(
                         false
                     },
             ) {
-                if (spaceUi) {
+                if (vrShell) {
+                    spaceUiStateHolder.SaveableStateProvider("cardboard") {
+                        VrLibraryScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            inputEnabled = state.selectedGame == null && !modalPickerOpen,
+                            showMinimizedQueue = showMinimizedQueueDock,
+                            onNavigate = ::navigateFromAppChrome,
+                            catalogControls = { MainCatalogControls(state, viewModel) },
+                        )
+                    }
+                } else if (spaceUi) {
                     Box(Modifier.fillMaxSize()) {
                         spaceUiStateHolder.SaveableStateProvider("space-ui") {
                             SpaceUiTheme {
@@ -1188,36 +1232,7 @@ private fun MainShell(
                                         else viewModel.setCatalogSearch(query)
                                     },
                                     inputEnabled = state.selectedGame == null && !modalPickerOpen,
-                                    catalogControls = {
-                                        if (state.page == AppPage.Library) {
-                                            val touchLabel = stringResource(R.string.catalog_filter_touch_controls)
-                                            val options = remember(state.libraryGames, touchLabel, state.settings.demoMode) {
-                                                libraryStoreFilterOptions(state.libraryGames, touchLabel, state.settings.demoMode)
-                                            }
-                                            CatalogSortFilterMenu(
-                                                sortOptions = librarySortOptions(),
-                                                selectedSortId = state.librarySortId,
-                                                filterOptions = options,
-                                                selectedFilterIds = state.libraryFilterIds,
-                                                onSortChange = viewModel::setLibrarySort,
-                                                onFilterToggle = viewModel::toggleLibraryFilter,
-                                            )
-                                        } else {
-                                            val options = rememberCatalogFilterOptions(
-                                                remember(state.catalogResult.filterGroups) {
-                                                    catalogVisibleFilterGroups(state.catalogResult.filterGroups)
-                                                },
-                                            )
-                                            CatalogSortFilterMenu(
-                                                sortOptions = state.catalogResult.sortOptions,
-                                                selectedSortId = state.catalogSortId,
-                                                filterOptions = options,
-                                                selectedFilterIds = state.catalogFilterIds,
-                                                onSortChange = viewModel::setCatalogSort,
-                                                onFilterToggle = viewModel::toggleCatalogFilter,
-                                            )
-                                        }
-                                    },
+                                    catalogControls = { MainCatalogControls(state, viewModel) },
                                     settingsContent = {
                                         SettingsScreen(
                                             state = state,
@@ -1257,7 +1272,8 @@ private fun MainShell(
                             }
                         }
                     }
-                } else Row(
+                } else ClassicAppRow(
+                    spaceUiStateHolder,
                     Modifier
                         .fillMaxSize()
                         .padding(screenEdgePadding),
@@ -1348,7 +1364,7 @@ private fun MainShell(
                                         )
                                     } else if (libraryControlsInTopBar) {
                                         val orderedLibraryGames = remember(
-                                            state.libraryGames,
+                                            IdentityKey(state.libraryGames),
                                             state.settings.favoriteGameIds,
                                             state.librarySortId,
                                         ) {
@@ -1358,7 +1374,7 @@ private fun MainShell(
                                             )
                                         }
                                         val touchFilterLabel = stringResource(R.string.catalog_filter_touch_controls)
-                                        val libraryFilterOptions = remember(orderedLibraryGames, touchFilterLabel, state.settings.demoMode) {
+                                        val libraryFilterOptions = remember(IdentityKey(orderedLibraryGames), touchFilterLabel, state.settings.demoMode) {
                                             libraryStoreFilterOptions(orderedLibraryGames, touchFilterLabel, state.settings.demoMode)
                                         }
                                         Spacer(Modifier.weight(1f))
@@ -1436,11 +1452,15 @@ private fun MainShell(
                                             },
                                             onDetailRouteChange = { settingsDetailRouteOpen = it },
                                         )
-                                        AppPage.Stream -> StreamScreen(
-                                            state = state,
-                                            viewModel = viewModel,
-                                            onMicrophoneCaptureActiveChange = onMicrophoneCaptureActiveChange,
-                                        )
+                                        AppPage.Stream -> if (state.boosteroid.active) {
+                                            viewModel.BoosteroidStream(state)
+                                        } else {
+                                            StreamScreen(
+                                                state = state,
+                                                viewModel = viewModel,
+                                                onMicrophoneCaptureActiveChange = onMicrophoneCaptureActiveChange,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1465,11 +1485,15 @@ private fun MainShell(
                             game.title,
                         )
                         StorePersonalRail.InQueue -> stringResource(R.string.store_remove_from_queue, game.title)
-                        null -> if (libraryRemoval) stringResource(R.string.library_remove_gfn_game, game.title) else null
+                        null -> when {
+                            !libraryRemoval -> null
+                            state.boosteroid.active -> stringResource(R.string.boosteroid_remove_game)
+                            else -> stringResource(R.string.library_remove_gfn_game, game.title)
+                        }
                     }
                     val removeConfirmationText = if (libraryRemoval) {
                         stringResource(
-                            R.string.library_remove_gfn_game_body,
+                            if (state.boosteroid.active) R.string.boosteroid_remove_game_body else R.string.library_remove_gfn_game_body,
                             game.title,
                             libraryVariants.map { gameStoreDisplayName(it.store) }.distinct().joinToString(", "),
                         )
@@ -1489,25 +1513,37 @@ private fun MainShell(
                         }
                         null -> if (libraryRemoval) ({ viewModel.removeLibraryGame(game) }) else null
                     }
+                    val onAddToLibrary = if (state.boosteroid.active && !isGameInLibrary(game)) {
+                        { viewModel.addBoosteroidLibraryGame(game) }
+                    } else null
+                    val allowHomeShortcut = !tvProfile && !state.settings.demoMode && state.authSession != null &&
+                        !state.boosteroid.active && !game.isBoosteroidGame
                     ControllerModalOverlay(onDismissRequest = viewModel::clearSelectedGame) {
                         // Keep details in the app's window so the activated artwork and destination
                         // banner share coordinates and the first visible frame follows the haptic.
-                        if (spaceUi) SpaceGameHub(
-                            game = game,
-                            tvProfile = tvProfile,
-                            favorite = game.id in state.settings.favoriteGameIds,
-                            defaultVariantId = state.settings.defaultGameVariantIds[game.id],
-                            onPlay = viewModel::play,
-                            onChooseStore = viewModel::chooseStore,
-                            onFavorite = viewModel::updateFavorites,
-                            connectedTvName = state.localTvConnector.connectedTvName,
-                            onPlayOnTv = viewModel::playOnLocalTv,
-                            removeLabel = removeLabel,
-                            removeConfirmationText = removeConfirmationText,
-                            removeEnabled = state.removingLibraryGameId == null,
-                            onRemove = onRemove,
-                            onDismiss = viewModel::clearSelectedGame,
-                        ) else GameDetailsSheet(
+                        if (vrShell || spaceUi) {
+                            val hub: @Composable () -> Unit = {
+                                SpaceGameHub(
+                                    game = game,
+                                    tvProfile = tvProfile,
+                                    favorite = game.id in state.settings.favoriteGameIds,
+                                    defaultVariantId = state.settings.defaultGameVariantIds[game.id],
+                                    onPlay = viewModel::play,
+                                    onChooseStore = viewModel::chooseStore,
+                                    onFavorite = viewModel::updateFavorites,
+                                    connectedTvName = state.localTvConnector.connectedTvName,
+                                    onPlayOnTv = viewModel::playOnLocalTv,
+                                    removeLabel = removeLabel,
+                                    removeConfirmationText = removeConfirmationText,
+                                    removeEnabled = state.removingLibraryGameId == null,
+                                    onRemove = onRemove,
+                                    onAddToLibrary = onAddToLibrary,
+                                    allowHomeShortcut = allowHomeShortcut,
+                                    onDismiss = viewModel::clearSelectedGame,
+                                )
+                            }
+                            if (vrShell) VrLibraryDetails(state, game, viewModel, hub) else hub()
+                        } else GameDetailsSheet(
                             game = game,
                             favorite = game.id in state.settings.favoriteGameIds,
                             defaultVariantId = state.settings.defaultGameVariantIds[game.id],
@@ -1522,6 +1558,8 @@ private fun MainShell(
                             removeConfirmationText = removeConfirmationText,
                             removeEnabled = state.removingLibraryGameId == null,
                             onRemove = onRemove,
+                            onAddToLibrary = onAddToLibrary,
+                            allowHomeShortcut = allowHomeShortcut,
                             onDismiss = viewModel::clearSelectedGame,
                         )
                     }
@@ -1579,6 +1617,47 @@ private fun MainShell(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ClassicAppRow(
+    holder: SaveableStateHolder,
+    modifier: Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    holder.SaveableStateProvider("classic") { Row(modifier, content = content) }
+}
+
+@Composable
+private fun MainCatalogControls(state: OpenNowUiState, viewModel: OpenNowViewModel) {
+    if (state.page == AppPage.Library) {
+        val touchLabel = stringResource(R.string.catalog_filter_touch_controls)
+        val options = remember(IdentityKey(state.libraryGames), touchLabel, state.settings.demoMode) {
+            libraryStoreFilterOptions(state.libraryGames, touchLabel, state.settings.demoMode)
+        }
+        CatalogSortFilterMenu(
+            sortOptions = librarySortOptions(),
+            selectedSortId = state.librarySortId,
+            filterOptions = options,
+            selectedFilterIds = state.libraryFilterIds,
+            onSortChange = viewModel::setLibrarySort,
+            onFilterToggle = viewModel::toggleLibraryFilter,
+        )
+    } else {
+        val options = rememberCatalogFilterOptions(
+            remember(state.catalogResult.filterGroups) {
+                catalogVisibleFilterGroups(state.catalogResult.filterGroups)
+            },
+        )
+        CatalogSortFilterMenu(
+            sortOptions = state.catalogResult.sortOptions,
+            selectedSortId = state.catalogSortId,
+            filterOptions = options,
+            selectedFilterIds = state.catalogFilterIds,
+            onSortChange = viewModel::setCatalogSort,
+            onFilterToggle = viewModel::toggleCatalogFilter,
+        )
     }
 }
 
@@ -2167,18 +2246,13 @@ internal fun TopBarProfileMenu(
     var expanded by remember { mutableStateOf(false) }
     BackHandler(enabled = expanded) { expanded = false }
     var focused by remember { mutableStateOf(false) }
-    val currentUser = state.authSession?.user
-    val savedAccount = state.savedAccounts.firstOrNull { it.userId == currentUser?.userId }
-        ?: state.savedAccounts.firstOrNull()
-    val displayName = currentUser?.displayName?.takeIf { it.isNotBlank() }
-        ?: savedAccount?.displayName?.takeIf { it.isNotBlank() }
+    val account = state.activeCloudAccount ?: state.savedAccounts.firstOrNull()
+    val displayName = account?.displayName?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.profile_not_available)
     val tier = state.subscriptionInfo?.membershipTier?.takeIf { it.isNotBlank() }
-        ?: currentUser?.membershipTier?.takeIf { it.isNotBlank() }
-        ?: savedAccount?.membershipTier?.takeIf { it.isNotBlank() }
+        ?: account?.membershipTier?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.profile_not_available)
-    val email = currentUser?.email?.takeIf { it.isNotBlank() }
-        ?: savedAccount?.email?.takeIf { it.isNotBlank() }
+    val email = account?.email?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.profile_not_available)
     val profileDescription = stringResource(R.string.profile_menu_description)
     val haptics = LocalOpenNowHaptics.current
@@ -2208,6 +2282,7 @@ internal fun TopBarProfileMenu(
         ) {
             OpenNowAppIcon(
                 size = 32.dp,
+                boosteroid = state.boosteroid.active,
                 animate = shouldAnimateOpenNowAppIcon(
                     codecReport = state.codecReport,
                     reduceMotion = LocalReduceMotion.current,

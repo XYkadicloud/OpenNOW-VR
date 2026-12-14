@@ -22,13 +22,16 @@ internal enum class StreamStatusItem(
     @StringRes val previewValueRes: Int?,
 ) {
     Keyboard(R.string.stream_statusbar_metric_keyboard, null),
+    TouchControls(R.string.stream_statusbar_touch_controls_button, null),
     Fps(R.string.stream_statusbar_metric_fps, R.string.setup_play_metric_fps_preview),
     Ping(R.string.stream_statusbar_metric_ping, R.string.setup_play_metric_ping_preview),
     Bitrate(R.string.stream_statusbar_metric_bitrate, R.string.setup_play_metric_bitrate_preview),
     Battery(R.string.stream_statusbar_metric_battery, R.string.setup_play_metric_battery_preview),
     SessionBattery(R.string.stream_statusbar_metric_session_battery, R.string.setup_play_metric_session_battery_preview),
     Playtime(R.string.stream_statusbar_metric_playtime, R.string.setup_play_metric_playtime_preview),
+    Clock(R.string.stream_statusbar_metric_clock, R.string.setup_play_metric_clock_preview),
     Connection(R.string.stream_statusbar_metric_connection, R.string.setup_play_metric_connection_preview),
+    WifiSsid(R.string.stream_statusbar_metric_wifi_ssid, R.string.setup_play_metric_wifi_ssid_preview),
     Resolution(R.string.stream_statusbar_metric_resolution, R.string.setup_play_metric_resolution_preview),
     Codec(R.string.stream_statusbar_metric_codec, R.string.setup_play_metric_codec_preview),
     Server(R.string.stream_statusbar_metric_server, R.string.setup_play_metric_server_preview),
@@ -38,13 +41,16 @@ internal enum class StreamStatusItem(
 
     fun enabledIn(settings: AppSettings): Boolean = when (this) {
         Keyboard -> !settings.hideStreamButtons
+        TouchControls -> settings.showTouchControlsStatusButton
         Fps -> settings.streamStatsMetrics.fps
         Ping -> settings.streamStatsMetrics.ping
         Bitrate -> settings.streamStatsMetrics.bitrate
         Battery -> settings.streamStatsMetrics.battery
         SessionBattery -> settings.streamStatsMetrics.sessionBattery
         Playtime -> settings.streamStatsMetrics.playtime
+        Clock -> settings.streamStatsMetrics.clock
         Connection -> settings.streamStatsMetrics.connection
+        WifiSsid -> settings.streamStatsMetrics.wifiSsid
         Resolution -> settings.streamStatsMetrics.resolution
         Codec -> settings.streamStatsMetrics.codec
         Server -> settings.streamStatsMetrics.location
@@ -54,18 +60,19 @@ internal enum class StreamStatusItem(
 
     fun setEnabled(settings: AppSettings, enabled: Boolean): AppSettings {
         if (enabledIn(settings) == enabled) return settings
-        if (this == Keyboard) return settings.copy(hideStreamButtons = !enabled)
-
         val metrics = settings.streamStatsMetrics
         val updatedMetrics = when (this) {
-            Keyboard -> metrics
+            Keyboard -> return settings.copy(hideStreamButtons = !enabled)
+            TouchControls -> return settings.copy(showTouchControlsStatusButton = enabled)
             Fps -> metrics.copy(fps = enabled)
             Ping -> metrics.copy(ping = enabled)
             Bitrate -> metrics.copy(bitrate = enabled)
             Battery -> metrics.copy(battery = enabled)
             SessionBattery -> metrics.copy(sessionBattery = enabled)
             Playtime -> metrics.copy(playtime = enabled)
+            Clock -> metrics.copy(clock = enabled)
             Connection -> metrics.copy(connection = enabled)
+            WifiSsid -> metrics.copy(wifiSsid = enabled)
             Resolution -> metrics.copy(resolution = enabled)
             Codec -> metrics.copy(codec = enabled)
             Server -> metrics.copy(location = enabled)

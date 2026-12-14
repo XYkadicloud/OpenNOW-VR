@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.opencloudgaming.opennow.vr.AlertDialog
+import com.opencloudgaming.opennow.vr.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -31,17 +29,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.opencloudgaming.opennow.ui.controls.ControlDescriptionButton
 import com.opencloudgaming.opennow.ui.controls.ControlRow
 import com.opencloudgaming.opennow.ui.controls.ControlRowLabels
 import com.opencloudgaming.opennow.ui.controls.ControlSection
 import com.opencloudgaming.opennow.ui.controls.ControlSliderRow
 import com.opencloudgaming.opennow.ui.controls.ControlSwitchRow
+import com.opencloudgaming.opennow.ui.controls.rememberShowControlDescription
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -160,6 +159,7 @@ internal fun NumberSlider(
     valueFormatter: ((Float) -> String)? = null,
     description: String? = null,
     descriptionProvider: ((Float) -> String?)? = null,
+    enabled: Boolean = true,
     onChange: (Float) -> Unit,
 ) {
     ControlSliderRow(
@@ -173,6 +173,7 @@ internal fun NumberSlider(
         valueFormatter = valueFormatter,
         description = description,
         descriptionProvider = descriptionProvider,
+        enabled = enabled,
     )
 }
 
@@ -184,6 +185,7 @@ internal fun ChoiceRow(
     description: String? = null,
     activeOutlineColor: Color? = null,
     activeOutlineSecondaryColor: Color? = null,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     ChoiceMenuRow(
@@ -193,6 +195,7 @@ internal fun ChoiceRow(
         description = description,
         activeOutlineColor = activeOutlineColor,
         activeOutlineSecondaryColor = activeOutlineSecondaryColor,
+        enabled = enabled,
         onSelect = onSelect,
     )
 }
@@ -206,11 +209,12 @@ internal fun ChoiceMenuRow(
     activeOutlineColor: Color? = null,
     activeOutlineSecondaryColor: Color? = null,
     selectedValue: String? = null,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var descriptionExpanded by remember(label) { mutableStateOf(false) }
-    BackHandler(enabled = expanded) { expanded = false }
+    val showDescription = rememberShowControlDescription(label, description)
+    BackHandler(enabled = enabled && expanded) { expanded = false }
     val autoLabel = stringResource(R.string.option_auto)
     val style = com.opencloudgaming.opennow.ui.controls.controlRowStyle()
     val textMeasurer = rememberTextMeasurer()
@@ -220,31 +224,25 @@ internal fun ChoiceMenuRow(
         ControlRowLabels(
             label = label,
             value = null,
-            expandedDescription = description?.takeIf { descriptionExpanded },
-            enabled = true,
+            expandedDescription = null,
+            enabled = enabled,
             style = style,
         )
-        if (!description.isNullOrBlank()) {
-            IconButton(
-                onClick = { descriptionExpanded = !descriptionExpanded },
+        if (showDescription != null) {
+            ControlDescriptionButton(
+                onClick = showDescription,
                 modifier = Modifier.padding(horizontal = 2.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_help),
-                    contentDescription = stringResource(
-                        if (descriptionExpanded) R.string.control_hide_description
-                        else R.string.control_show_description,
-                    ),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
+                enabled = enabled,
+            )
         }
     }
     val selector: @Composable () -> Unit = {
         Box {
-            OutlinedButton(onClick = { expanded = true }) { Text(displayLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            OutlinedButton(onClick = { expanded = true }, enabled = enabled) {
+                Text(displayLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             ControllerFocusFrame(
-                visible = activeOutlineColor != null,
+                visible = enabled && activeOutlineColor != null,
                 cornerRadius = 20.dp,
                 tint = activeOutlineColor,
                 secondaryTint = activeOutlineSecondaryColor,
@@ -252,7 +250,7 @@ internal fun ChoiceMenuRow(
                 // Follow the pill so the Cinema orbit is vertically centered on the border.
                 verticalInset = 4.dp,
             )
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenu(expanded = enabled && expanded, onDismissRequest = { expanded = false }) {
                 options.forEach { option ->
                     var optionFocused by remember(option.value) { mutableStateOf(false) }
                     Box {
@@ -309,7 +307,8 @@ internal fun ChoiceMenuRow(
     }
     ControlRow(
         onClick = { expanded = true },
-        onLongClick = if (description.isNullOrBlank()) null else ({ descriptionExpanded = !descriptionExpanded }),
+        onLongClick = showDescription,
+        enabled = enabled,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             // Compare natural text widths before the button can squeeze the weighted label.
@@ -321,7 +320,7 @@ internal fun ChoiceMenuRow(
                 displayLabel, MaterialTheme.typography.labelLarge, softWrap = false,
             ).size.width
             val chromeWidth = with(density) {
-                (48.dp + if (description.isNullOrBlank()) 0.dp else 52.dp).roundToPx()
+                (48.dp + if (showDescription == null) 0.dp else 52.dp).roundToPx()
             }
             val stacked = labelWidth + valueWidth + chromeWidth > constraints.maxWidth
             Column(verticalArrangement = Arrangement.spacedBy(style.contentGap)) {

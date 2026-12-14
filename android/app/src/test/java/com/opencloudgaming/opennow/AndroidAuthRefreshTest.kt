@@ -2,6 +2,8 @@ package com.opencloudgaming.opennow
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
+import java.net.SocketTimeoutException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -9,6 +11,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidAuthRefreshTest {
+    @Test
+    fun expiredCredentialsAreKeptForOfflineTimeoutServerAndUnknownFailures() {
+        val rejected = AuthRefreshException(400, "invalid_grant")
+        for (failure in listOf(
+            IOException("Offline"), SocketTimeoutException("Timed out"),
+            AuthRefreshException(503, null), AuthRefreshException(429, "temporarily_unavailable"),
+            AuthRefreshException(401, null), AuthRefreshException(400, "invalid_client"),
+            IllegalStateException("Invalid user-info response"),
+        )) {
+            assertFalse(refreshCredentialsRejected(listOf(failure)))
+            assertFalse(refreshCredentialsRejected(listOf(rejected, failure)))
+        }
+        assertFalse(refreshCredentialsRejected(emptyList()))
+    }
+
+    @Test
+    fun onlyExplicitCredentialRejectionsInvalidateEveryRefreshMechanism() {
+        val failures = listOf(
+            runCatching { authRefreshResponse(400, """{"error":"invalid_grant"}""") }.exceptionOrNull(),
+            runCatching { authRefreshResponse(401, """{"error":"invalid_token"}""") }.exceptionOrNull(),
+        ).map { it as AuthRefreshException }
+        assertTrue(refreshCredentialsRejected(failures))
+    }
+
+    @Test
+    fun refreshResponseDoesNotExposeServerPayloadInErrorMessage() {
+        val failure = runCatching {
+            authRefreshResponse(503, """{"error":"temporarily_unavailable","detail":"private-token"}""")
+        }.exceptionOrNull()
+        assertTrue(failure is AuthRefreshException)
+        assertFalse(failure?.message.orEmpty().contains("private-token"))
+        assertFalse((failure as AuthRefreshException).credentialsRejected)
+    }
+
+    @Test
+    fun malformedSuccessfulRefreshIsRetryableRatherThanCredentialRejection() {
+        val failure = runCatching { authRefreshResponse(200, "not JSON") }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertFalse(refreshCredentialsRejected(listOf(failure as Exception)))
+        assertEquals("access-token", authRefreshResponse(200, """{"access_token":"access-token"}""")["access_token"].toString().trim('"'))
+    }
+
     @Test
     fun legacySessionTriesBothKnownAuthClients() {
         assertEquals(
@@ -179,6 +223,74 @@ class AndroidAuthRefreshTest {
         }.exceptionOrNull()
 
         assertSame(cancellation, thrown)
+    }
+
+    @Test
+    fun catalog401RetriesWithTheRefreshedCredential() = runBlocking {
+        val rejected = session("old-access").let { it.copy(tokens = it.tokens.copy(idToken = "rejected-id")) }
+        val refreshed = session("fresh-access")
+        val attempted = mutableListOf<String>()
+        val result = retryGfnCatalogUnauthorized(rejected, refresh = {
+            assertSame(rejected, it)
+            refreshed
+        }) { token ->
+            attempted += token
+            if (token == "rejected-id") throw GfnGraphQlUnauthorizedException()
+            "catalog"
+        }
+        assertEquals(listOf("rejected-id", "fresh-access"), attempted)
+        assertEquals("catalog", result)
+    }
+
+    @Test
+    fun catalogRetryStopsAfterASecond401() = runBlocking {
+        var refreshes = 0
+        val attempted = mutableListOf<String>()
+        val failure = runCatching {
+            retryGfnCatalogUnauthorized(session("old"), refresh = {
+                refreshes++
+                session("new")
+            }) { token ->
+                attempted += token
+                throw GfnGraphQlUnauthorizedException()
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is GfnGraphQlUnauthorizedException)
+        assertEquals(1, refreshes)
+        assertEquals(listOf("old", "new"), attempted)
+    }
+
+    @Test
+    fun catalogDoesNotReplayWithAnUnchangedTokenOrAnotherAccount() = runBlocking {
+        val original = session("old")
+        val switched = session("new").let { it.copy(provider = it.provider.copy(idpId = "other")) }
+        for (refreshResult in listOf(null, original, switched)) {
+            var requests = 0
+            val failure = runCatching {
+                retryGfnCatalogUnauthorized(original, refresh = { refreshResult }) {
+                    requests++
+                    throw GfnGraphQlUnauthorizedException()
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is GfnGraphQlUnauthorizedException)
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test
+    fun catalogRefreshPreservesCancellationAndOriginalErrors() = runBlocking {
+        val rejected = GfnGraphQlUnauthorizedException()
+        val cancellation = CancellationException("cancelled")
+        val offline = IOException("offline")
+        assertSame(cancellation, runCatching {
+            retryGfnCatalogUnauthorized(session("old"), refresh = { throw cancellation }) { throw rejected }
+        }.exceptionOrNull())
+        assertSame(rejected, runCatching {
+            retryGfnCatalogUnauthorized(session("old"), refresh = { throw offline }) { throw rejected }
+        }.exceptionOrNull())
+        assertSame(offline, runCatching {
+            retryGfnCatalogUnauthorized(session("old"), refresh = { error("Must not refresh after a non-401") }) { throw offline }
+        }.exceptionOrNull())
     }
 
     private fun session(accessToken: String): AuthSession = AuthSession(

@@ -133,4 +133,134 @@ class VrHeadPoseTest {
         VrHeadPose.scaledRotationInto(out, floatArrayOf(0f, 0f, 0f, 1f), 1f)
         assertEqualsMatrix(VrMatrix4.identity(), out, delta = 0f)
     }
+
+    /** Compose the reference direction with a nod about the viewer's own horizontal axis. */
+    private fun nod(from: FloatArray, radians: Float): FloatArray {
+        val c = cos(radians / 2)
+        val s = sin(radians / 2)
+        val (x, y, z, w) = from
+        return floatArrayOf(x * c + w * s, y * c + z * s, z * c - y * s, w * c - x * s)
+    }
+
+    @Test
+    fun lookingUpAfterTurningAndRecenteringKeepsTheScreenLevel() {
+        for (degrees in listOf(90, -90, 45, -120, 180)) {
+            val center = quaternion(Math.toRadians(degrees.toDouble()).toFloat())
+            val actual = VrHeadPose.viewRotationInto(FloatArray(16), nod(center, 0.4f), center, 1f)
+            // Points (0, 0, -1) and (1, 0, -1) stay at the same height. The center moves down.
+            assertEquals("Unexpected roll at yaw=$degrees", 0f, actual[1], 1e-5f)
+            assertEquals("Unexpected pan at yaw=$degrees", 0f, actual[8], 1e-5f)
+            assertEquals("Nod direction at yaw=$degrees", -sin(0.4f), -actual[9], 1e-5f)
+            assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, -0.4f), actual)
+        }
+    }
+
+    @Test
+    fun tiltedCentersAndOppositeQuaternionSignsPreserveLocalPitchAndSensitivity() {
+        val center = floatArrayOf(-0.2f, 0.7f, 0.1f, -0.5f)
+        val flipped = nod(center, -0.55f).map { -it }.toFloatArray()
+        val out = FloatArray(16)
+        assertTrue(out === VrHeadPose.viewRotationInto(out, flipped, center, 1.5f))
+        assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, 0.55f * 1.5f), out)
+        VrHeadPose.viewRotationInto(out, center, center, 1f)
+        assertEqualsMatrix(VrMatrix4.identity(), out)
+    }
+
+    @Test
+    fun smallHeadMotionsRemainVisibleEvenWhenWHasRoundedToOne() {
+        assertEqualsMatrix(
+            VrMatrix4.rotation(0f, 1f, 0f, 0.0002f),
+            VrHeadPose.scaledRotation(quaternion(0.0002f), 1f),
+            delta = 1e-7f,
+        )
+    }
+
+    @Test
+    fun invalidRotationCannotIntroduceNonFiniteMatrixValues() {
+        val center = quaternion(0.7f)
+        val out = FloatArray(16)
+        for (invalid in floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            val bad = floatArrayOf(invalid, 0f, 0f, 1f)
+            assertEqualsMatrix(VrMatrix4.identity(), VrHeadPose.viewRotationInto(out, bad, center, 1f))
+            assertEqualsMatrix(VrMatrix4.identity(), VrHeadPose.viewRotationInto(out, center, bad, 1f))
+            assertEqualsMatrix(VrMatrix4.identity(), VrHeadPose.scaledRotation(center, invalid))
+        }
+    }
+
+    @Test
+    fun startupSkipsTheUnalignedSdkPoseAndAnUnstableBasis() {
+        val pose = VrFramePose()
+        repeat(8) {
+            pose.beginFrame(floatArrayOf(-0.70710677f, 0f, 0f, 0.70710677f), 1, true, 1f)
+            assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+        }
+        val center = quaternion(1.15f)
+        pose.beginFrame(quaternion(-1.6f), 1, true, 1f)
+        pose.beginFrame(quaternion(-1.59f), 1, true, 1f)
+        pose.beginFrame(center, 1, true, 1f)
+        pose.beginFrame(center.map { -it }.toFloatArray(), 1, true, 1f)
+        pose.beginFrame(center, 1, true, 1f)
+        assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+        pose.beginFrame(nod(center, 0.3f), 1, true, 1f)
+        assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, -0.3f), pose.view)
+    }
+
+    @Test
+    fun reversingLandscapeDiscardsTheTransitionSampleAndResetsTheBasis() {
+        val pose = VrFramePose()
+        for (displayRotation in listOf(1, 3, 1)) {
+            val center = quaternion(if (displayRotation == 1) 1f else -1f)
+            pose.beginFrame(quaternion(2f), displayRotation, true, 1f)
+            assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+            repeat(3) { pose.beginFrame(center, displayRotation, true, 1f) }
+            assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+            pose.beginFrame(nod(center, 0.36f), displayRotation, true, 0.5f)
+            assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, -0.18f), pose.view)
+        }
+    }
+
+    @Test
+    fun crossThreadRecenterBetweenEyesWaitsForACompleteValidFrame() {
+        val pose = VrFramePose()
+        val center = quaternion(0.5f)
+        repeat(4) { pose.beginFrame(center, 1, true, 1f) }
+        pose.beginFrame(quaternion(1.1f), 1, true, 1f)
+        val firstEye = pose.view.clone()
+        assertEqualsMatrix(VrMatrix4.rotation(0f, 1f, 0f, -0.6f), firstEye)
+        Thread { pose.requestRecenter() }.apply { start() }.join()
+        assertEqualsMatrix(firstEye, pose.view, delta = 0f)
+        for (bad in listOf(FloatArray(4), quaternion(Float.NaN), floatArrayOf(0f, 1f, 1f, 1f))) {
+            pose.beginFrame(bad, 1, true, 1f)
+            assertEqualsMatrix(firstEye, pose.view, delta = 0f)
+        }
+        val next = quaternion(-1.3f)
+        pose.beginFrame(next, 1, true, 1f)
+        assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+        pose.beginFrame(nod(next, -0.2f), 1, true, 1f)
+        assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, 0.2f), pose.view)
+    }
+
+    @Test
+    fun disabledTrackingStaysCenteredAndStillAcceptsRecenter() {
+        val pose = VrFramePose()
+        repeat(4) { pose.beginFrame(quaternion(0f), 3, true, 1f) }
+        pose.beginFrame(quaternion(0.5f), 3, true, 1f)
+        pose.beginFrame(FloatArray(4), 3, false, 1f)
+        assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+        pose.requestRecenter()
+        val next = quaternion(0.9f)
+        pose.beginFrame(next, 3, false, 1f)
+        assertEqualsMatrix(VrMatrix4.identity(), pose.view)
+        pose.beginFrame(nod(next, 0.25f), 3, true, 1f)
+        assertEqualsMatrix(VrMatrix4.rotation(1f, 0f, 0f, -0.25f), pose.view)
+    }
+
+    @Test
+    fun halfTurnHasNoSignAmbiguityWithFractionalSensitivity() {
+        val q = floatArrayOf(0f, 0f, 1f, 0f)
+        assertEqualsMatrix(
+            VrHeadPose.scaledRotation(q, 0.5f),
+            VrHeadPose.scaledRotation(q.map { -it }.toFloatArray(), 0.5f),
+        )
+    }
 }

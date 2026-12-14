@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewConfiguration
+import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.cancel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -13,6 +14,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+private const val LINUX_ESCAPE_SCAN_CODE = 1
 
 internal fun touchMouseEnabledForStream(
     touch: AndroidTouchSettings,
@@ -90,11 +93,11 @@ internal class NativeUiTouchRoutingState {
     }
 
     fun clearTouchControllerBounds() {
+        // A layout can be replaced while StreamScreen keeps the controller enabled.
         touchControllerBounds = emptyMap()
-        touchControllerVisible = false
     }
 
-    fun routesTouchMouseThroughCompose(): Boolean = touchControllerVisible
+    fun isTouchControllerVisible(): Boolean = touchControllerVisible
 
     fun touchesRegisteredUi(x: Float, y: Float, width: Int, height: Int): Boolean {
         if (streamChromeBounds?.contains(x, y) == true) return true
@@ -202,6 +205,11 @@ object NativeStreamInputRouter {
                 keyCode == KeyEvent.KEYCODE_BUTTON_R2 ||
                 GamepadButtonMapping.isControllerButtonKeyCode(keyCode))
 
+    // Android falls back to DPAD_CENTER for unhandled numbered buttons. These codes do not
+    // identify a standard gamepad control, and forwarding the fallback presses A instead.
+    internal fun shouldConsumeUnmappedGamepadButton(controllerInputDevice: Boolean, keyCode: Int): Boolean =
+        controllerInputDevice && keyCode in KeyEvent.KEYCODE_BUTTON_1..KeyEvent.KEYCODE_BUTTON_16
+
     /**
      * Cheap Android TV mouse drivers can expose the secondary button as a key instead of a
      * MotionEvent. Keep source identity authoritative: the same codes remain Back/B on remotes
@@ -217,14 +225,9 @@ object NativeStreamInputRouter {
             !controllerInputDevice &&
             (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B)
 
-    private data class PresentationTransform(
-        val zoomScale: Float = 1f,
-        val translationX: Float = 0f,
-        val translationY: Float = 0f,
-    )
-
     @Volatile
     private var client: NativeStreamClient? = null
+    private var inputLayout: StreamInputLayout? = null
     @Volatile
     private var androidTvProfile = false
     fun setAndroidTvProfile(enabled: Boolean) {
@@ -243,16 +246,6 @@ object NativeStreamInputRouter {
         backAsEscape = enabled
     }
     @Volatile
-    private var externalMousePointerCaptureEnabled = false
-
-    fun setExternalMousePointerCaptureEnabled(enabled: Boolean) {
-        externalMousePointerCaptureEnabled = enabled
-    }
-
-    fun isExternalMousePointerCaptureEnabled(): Boolean =
-        externalMousePointerCaptureEnabled
-
-    @Volatile
     private var touchMouseEnabled = false
     @Volatile
     private var mouseDirectClick = false
@@ -261,17 +254,14 @@ object NativeStreamInputRouter {
     @Volatile
     private var touchMouseButtonsEnabled = true
     @Volatile
-    private var stretchToFit = false
-    @Volatile
-    private var renderingAspectRatio = 0f
-    @Volatile
-    private var presentationTransform = PresentationTransform()
-    @Volatile
     private var decodedStreamResolution = 0 to 0
     @Volatile
     private var captureAllTouch = false
     @Volatile
     private var systemMenuHandler: (() -> Unit)? = null
+    @Volatile
+    private var controllerKeyboardHandler: (() -> Unit)? = null
+    private val controllerKeyboardShortcut = ControllerKeyboardShortcut()
     private val controllerMenuHoldHandler by lazy { Handler(Looper.getMainLooper()) }
     private var controllerMenuHold: Runnable? = null
     private var controllerMenuHoldDownEvent: KeyEvent? = null
@@ -309,22 +299,27 @@ object NativeStreamInputRouter {
     private var nativeTouchEnabled = false
     private val touchSlots = TouchSlotAllocator()
 
-    fun attach(next: NativeStreamClient) {
+    internal fun attach(
+        next: NativeStreamClient,
+        layout: StreamInputLayout,
+        mouseOutput: TouchMouseOutput = NativeTouchMouseOutput(next),
+    ) {
         if (client !== next) touchMouseState.reset(touchMouseOutput)
         client = next
-        touchMouseOutput = NativeTouchMouseOutput(next)
+        inputLayout = layout
+        touchMouseOutput = mouseOutput
         decodedStreamResolution = 0 to 0
-        resetPresentationTransform()
     }
 
     fun detach(next: NativeStreamClient) {
         if (client === next) {
             releaseInputForLifecycle("stream-detached")
             consumedControllerMenuHoldDeviceId = null
+            controllerKeyboardShortcut.reset()
             client = null
+            inputLayout = null
             touchMouseOutput = null
             decodedStreamResolution = 0 to 0
-            resetPresentationTransform()
         }
     }
 
@@ -366,59 +361,17 @@ object NativeStreamInputRouter {
         touchMouseState.reset(touchMouseOutput)
     }
 
-    fun setStretchToFit(enabled: Boolean) {
-        if (stretchToFit != enabled) {
-            stretchToFit = enabled
-            touchMouseState.reset(touchMouseOutput)
-        }
-    }
-
-    fun setRenderingAspectRatio(ratio: Float) {
-        if (renderingAspectRatio != ratio) {
-            renderingAspectRatio = ratio
-            touchMouseState.reset(touchMouseOutput)
-        }
-    }
-
-    /**
-     * Mirrors the uniform scale and translation applied by the Compose stream surface. Input is
-     * mapped through the inverse transform before letterbox/stretch mapping, so direct click keeps
-     * targeting the pixel visibly under the finger after pinch zoom or pan.
-     */
-    fun setPresentationTransform(zoomScale: Float, translationX: Float, translationY: Float) {
-        val safeScale = zoomScale.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
-        val safeTranslationX = translationX.takeIf { it.isFinite() } ?: 0f
-        val safeTranslationY = translationY.takeIf { it.isFinite() } ?: 0f
-        val next = PresentationTransform(safeScale, safeTranslationX, safeTranslationY)
-        if (presentationTransform == next) return
-        touchMouseState.reset(touchMouseOutput)
-        presentationTransform = next
-    }
-
-    private fun resetPresentationTransform() {
-        presentationTransform = PresentationTransform()
-    }
-
     fun setDecodedStreamResolution(width: Int, height: Int) {
         if (width > 0 && height > 0) {
             val next = width to height
             if (decodedStreamResolution != next) {
-                // A new decoded geometry changes the visible content bounds even though the
-                // selected viewport remains fixed. End in-flight gestures before switching
-                // coordinate spaces so a held pointer cannot jump across the host screen.
+                // End held gestures before the host starts accepting input in the new resolution.
                 touchMouseState.reset(touchMouseOutput)
                 releaseAllNativeTouches()
             }
             decodedStreamResolution = next
         }
     }
-
-    private fun inputContentAspectRatio(decodedResolution: Pair<Int, Int>): Float =
-        if (decodedResolution.first > 0 && decodedResolution.second > 0) {
-            decodedResolution.first.toFloat() / decodedResolution.second.toFloat()
-        } else {
-            renderingAspectRatio
-        }
 
     fun setCaptureAllTouch(enabled: Boolean) {
         captureAllTouch = enabled
@@ -428,16 +381,12 @@ object NativeStreamInputRouter {
         systemMenuHandler = handler
     }
 
-    fun setSystemBackHandler(handler: (() -> Unit)?) {
-        systemBackHandler = handler
+    fun setControllerKeyboardHandler(handler: (() -> Unit)?) {
+        controllerKeyboardHandler = handler
     }
 
-    fun dispatchSystemBack(): Boolean {
-        if (shouldSendBackAsEscape(backAsEscape, streamUiActive, client != null)) {
-            client?.sendTextControlKey(KeyEvent.KEYCODE_ESCAPE)
-            return true
-        }
-        return dispatchLocalBack()
+    fun setSystemBackHandler(handler: (() -> Unit)?) {
+        systemBackHandler = handler
     }
 
     private fun dispatchLocalBack(): Boolean {
@@ -572,14 +521,9 @@ object NativeStreamInputRouter {
             return false
         }
         updateNativeUiTouchPointers(event, width, height)
-        if (
-            touchMouseEnabled &&
-            event.isFingerTouchEvent() &&
-            !isNativeTouch &&
-            nativeUiTouchRouting.routesTouchMouseThroughCompose()
-        ) {
-            return false
-        }
+        // Compose and AndroidView can receive different subsets of a multi-touch gesture.
+        // Route Finger Mouse from the original event while views still receive HUD presses.
+        if (sendsFingerMouseAlongsideViews(event)) return true
         if (!eventHasStreamTouchPointer(event, width, height)) return false
         // The single-pointer restriction below belongs to the cursor paths, where only one finger
         // can drive the pointer. Native touch forwards every finger by definition, so a two-finger
@@ -588,44 +532,51 @@ object NativeStreamInputRouter {
         return event.pointerCount == 1 || nativeUiTouchRouting.hasOwnedPointer()
     }
 
-    fun shouldCaptureTouchBeforeViews(event: MotionEvent, width: Int, height: Int): Boolean =
-        shouldForwardTouchBeforeViews(event, width, height) &&
-            !nativeUiTouchRouting.hasOwnedPointer()
+    private fun sendsFingerMouseAlongsideViews(event: MotionEvent): Boolean =
+        touchMouseEnabled && !nativeTouchEnabled && event.isFingerTouchEvent() &&
+            nativeUiTouchRouting.isTouchControllerVisible()
 
-    fun dispatchTouch(event: MotionEvent, width: Int, height: Int): Boolean {
+    // Called after shouldForwardTouchBeforeViews has classified the event's pointers.
+    fun shouldCaptureForwardedTouch(event: MotionEvent): Boolean =
+        !sendsFingerMouseAlongsideViews(event) && !nativeUiTouchRouting.hasOwnedPointer()
+
+    fun dispatchTouch(event: MotionEvent, width: Int, height: Int, eventOriginInRoot: Offset? = null): Boolean {
         val current = client ?: return false
         if (streamUiActive) return false
         // Direct click supports both external mouse/touchpad events AND finger touch events,
         // as long as the user has enabled mouseDirectClick in settings.
         val isDirectClick = mouseDirectClick && (event.isExternalMousePointerEvent() || event.isFingerTouchEvent())
-        if (!event.isFingerTouchEvent() && !isDirectClick) return false
-        updateNativeUiTouchPointers(event, width, height)
-        if (nativeTouchEnabled && event.isFingerTouchEvent() && width > 0 && height > 0) {
-            return dispatchNativeTouch(event, current, width, height)
+        val isFinger = event.isFingerTouchEvent()
+        if (!isFinger && !isDirectClick) return false
+        if (eventOriginInRoot != null && sendsFingerMouseAlongsideViews(event)) return false
+        updateNativeUiTouchPointers(event, width, height, eventOriginInRoot)
+        if (nativeTouchEnabled && isFinger) {
+            val videoBounds = inputLayout?.videoBounds(eventOriginInRoot)
+            if (videoBounds == null) {
+                releaseAllNativeTouches()
+                return false
+            }
+            return dispatchNativeTouch(event, current, videoBounds)
         }
         // Direct click must respect the finger-mouse gate too. External mouse/touchpad input
         // remains independent, including when background fingers are blocked by the controller.
-        if (event.isFingerTouchEvent() && !touchMouseEnabled) {
+        if (isFinger && !touchMouseEnabled) {
             touchMouseState.reset(touchMouseOutput)
             return false
         }
         val decodedResolution = decodedStreamResolution
-        val transform = presentationTransform
+        val videoBounds = if (isDirectClick) inputLayout?.videoBounds(eventOriginInRoot) else null
         return touchMouseState.handle(
             event = event,
-            enabled = (touchMouseEnabled || isDirectClick) && width > 0 && height > 0,
+            enabled = if (isDirectClick) videoBounds != null else touchMouseEnabled && width > 0 && height > 0,
             client = touchMouseOutput ?: return false,
             ignoredPointerIds = nativeUiTouchRouting.ownedPointers(),
             directClick = mouseDirectClick,
-            experimentalSlideDirectClick = experimentalSlideDirectClick && event.isFingerTouchEvent(),
-            buttonsEnabled = touchMouseButtonsEnabled || !event.isFingerTouchEvent(),
+            experimentalSlideDirectClick = experimentalSlideDirectClick && isFinger,
+            buttonsEnabled = touchMouseButtonsEnabled || !isFinger,
             width = width,
             height = height,
-            stretchToFit = stretchToFit,
-            renderingAspectRatio = inputContentAspectRatio(decodedResolution),
-            presentationZoomScale = transform.zoomScale,
-            presentationTranslationX = transform.translationX,
-            presentationTranslationY = transform.translationY,
+            videoBounds = videoBounds,
             decodedStreamWidth = decodedResolution.first,
             decodedStreamHeight = decodedResolution.second,
         )
@@ -639,8 +590,7 @@ object NativeStreamInputRouter {
     private fun dispatchNativeTouch(
         event: MotionEvent,
         client: NativeStreamClient,
-        width: Int,
-        height: Int,
+        videoBounds: StreamVideoBounds,
     ): Boolean {
         val phase = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> TouchPhase.DOWN
@@ -658,12 +608,6 @@ object NativeStreamInputRouter {
             val index = if (event.actionMasked == MotionEvent.ACTION_DOWN) 0 else event.actionIndex
             index..index
         }
-
-        val settingsResolution = streamResolutionPixels(client.settings)
-        val decodedResolution = decodedStreamResolution
-        val transform = presentationTransform
-        val streamWidth = decodedResolution.first.takeIf { it > 0 } ?: settingsResolution.first
-        val streamHeight = decodedResolution.second.takeIf { it > 0 } ?: settingsResolution.second
 
         fun recordsAt(historyIndex: Int?): Pair<Boolean, List<TouchRecord>> {
             var hasGameTouchPointer = false
@@ -689,15 +633,7 @@ object NativeStreamInputRouter {
                 allocator = touchSlots,
                 phase = phase,
                 pointers = pointers,
-                viewWidth = width,
-                viewHeight = height,
-                streamWidth = streamWidth,
-                streamHeight = streamHeight,
-                stretchToFit = stretchToFit,
-                renderingAspectRatio = inputContentAspectRatio(decodedResolution),
-                presentationZoomScale = transform.zoomScale,
-                presentationTranslationX = transform.translationX,
-                presentationTranslationY = transform.translationY,
+                videoBounds = videoBounds,
             )
         }
 
@@ -748,6 +684,25 @@ object NativeStreamInputRouter {
 
     fun dispatchKey(event: KeyEvent): Boolean {
         val controllerInputDevice = event.isControllerInputDevice()
+        val keyboardHandler = controllerKeyboardHandler
+        when (controllerKeyboardShortcut.route(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            deviceId = event.deviceId,
+            controllerInputDevice = controllerInputDevice,
+            enabled = client != null && keyboardHandler != null,
+            streamUiActive = streamUiActive,
+        )) {
+            ControllerKeyboardShortcut.Route.OpenKeyboard -> {
+                NativeInputDiagnostics.addRetained("stream.keyboard.open", "stream keyboard open origin=controller-y")
+                setStreamUiActive(true)
+                keyboardHandler?.invoke()
+                return true
+            }
+            ControllerKeyboardShortcut.Route.Consume -> return true
+            ControllerKeyboardShortcut.Route.Pass -> Unit
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BUTTON_START && controllerInputDevice) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 &&
@@ -816,11 +771,20 @@ object NativeStreamInputRouter {
             return true
         }
         val streamExitShortcut = event.isStreamExitShortcutKey(externalMouseInputDevice)
+        val backKeyDevice = if (backAsEscape && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            event.device?.takeUnless { it.isVirtual }
+        } else {
+            null
+        }
         val sendBackAsEscape = shouldSendBackAsEscape(
             enabled = backAsEscape,
             streamUiActive = streamUiActive,
             clientAttached = client != null,
             keyCode = event.keyCode,
+            physicalKeyboardType = backKeyDevice?.keyboardType,
+            physicalKeyboardScanCode = event.scanCode.takeIf {
+                backKeyDevice != null && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+            },
             controllerInputDevice = controllerInputDevice,
             externalMouseInputDevice = externalMouseInputDevice,
         )
@@ -894,11 +858,17 @@ object NativeStreamInputRouter {
         enabled: Boolean,
         streamUiActive: Boolean,
         clientAttached: Boolean,
-        keyCode: Int = KeyEvent.KEYCODE_BACK,
+        keyCode: Int,
+        physicalKeyboardType: Int?,
+        physicalKeyboardScanCode: Int? = null,
         controllerInputDevice: Boolean = false,
         externalMouseInputDevice: Boolean = false,
     ): Boolean = enabled && clientAttached && !streamUiActive &&
-        keyCode == KeyEvent.KEYCODE_BACK && !controllerInputDevice && !externalMouseInputDevice
+        keyCode == KeyEvent.KEYCODE_BACK && !controllerInputDevice && !externalMouseInputDevice &&
+        // Dedicated Android/remote Back buttons can also report SOURCE_KEYBOARD. Require
+        // an alphabetic keyboard or the Linux KEY_ESC scan code from a physical keyboard source.
+        (physicalKeyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC ||
+            physicalKeyboardScanCode == LINUX_ESCAPE_SCAN_CODE)
 
     fun dispatchMotion(event: MotionEvent): Boolean {
         if (streamUiActive && event.isExternalMousePointerEvent()) {
@@ -910,48 +880,25 @@ object NativeStreamInputRouter {
         return client?.dispatchMotion(event) == true
     }
 
-    /**
-     * VR-ONLY game input channel (real-device fix, 2026-11-08).
-     *
-     * While the Cardboard GL surface owns the screen, the 2D Quick Menu, keyboard IME and stream
-     * controls are INVISIBLE behind it. [dispatchKey] still contains several LOCAL branches that
-     * open those panels: the controller START hold, the configured keyboard shortcut, the Android
-     * TV Guide/MODE key, and the stream-controls shortcut. On pads whose Select / Home keys map to
-     * those codes, one ordinary in-game press silently opened the hidden 2D menu, which set
-     * streamUiActive=true. From then on [dispatchKey] returned false for EVERY key and
-     * [dispatchMotion] returned false for every stick — the game looked like it had lost input
-     * focus, and the panel could not be dismissed because it was hidden under the VR picture.
-     *
-     * These methods bypass ALL local UI/shortcut/streamUiActive branches: one physical key or
-     * motion event goes straight to the cloud game. VR still owns its own menu (VrSession consumes
-     * those events before MainActivity reaches this channel), so nothing here weakens the panel.
-     */
-    fun dispatchVrGameKey(event: KeyEvent): Boolean {
-        val current = client ?: return false
-        return current.dispatchKey(event)
+    /** In VR only the unobstructed game uses the direct channel. StreamScreen still owns its
+     * regular controls and keyboard. Its state must survive an intervening VR settings panel. */
+    fun dispatchVrGameKey(event: KeyEvent): Boolean =
+        !streamUiActive && client?.dispatchKey(event) == true
+
+    fun dispatchVrGameMotion(event: MotionEvent): Boolean =
+        !streamUiActive && client?.dispatchMotion(event) == true
+
+    fun openVrStreamControls(): Boolean {
+        val open = systemMenuHandler ?: return false
+        if (client == null || streamUiActive) return false
+        open()
+        return true
     }
 
-    fun dispatchVrGameMotion(event: MotionEvent): Boolean {
-        val current = client ?: return false
-        return current.dispatchMotion(event)
-    }
-
-    /**
-     * Explicitly hands input ownership back to the game. Called when VR opens and whenever the
-     * in-VR settings panel closes — the exact moment the real-device report said focus was lost.
-     * Cancels any pending "hold START to open the 2D menu" Runnable (it would otherwise fire
-     * later and steal focus again) and clears a stuck streamUiActive flag. No synthetic key is
-     * injected: the physical ACTION_UP still arrives through [dispatchVrGameKey].
-     */
-    fun restoreVrGameInput(reason: String) {
-        cancelControllerMenuHold(releaseForwardedStart = false)
-        if (streamUiActive) {
-            setStreamUiActive(false)
-            NativeInputDiagnostics.addRetained(
-                key = "vr.game-input.restored",
-                message = "VR input restored to game: streamUiActive=false reason=$reason",
-            )
-        }
+    fun releaseVrInput() {
+        releaseInputForLifecycle("vr-input-owner-changed")
+        controllerKeyboardShortcut.reset()
+        client?.releaseVrGamepads()
     }
 
     private fun KeyEvent.isStreamSystemMenuKey(): Boolean =
@@ -985,6 +932,8 @@ object NativeStreamInputRouter {
             hardwareKeyboardSource = isHardwareKeyboardSource(),
             externalMouseInputDevice = isExternalMouseInputDevice(),
             dpadSource = isDpadSource(),
+            knownTvRemote = androidTvProfile && isDpadSource() &&
+                AndroidControllerInput.isKnownTvRemoteName(device?.name),
         )
 
     internal fun shouldOpenStreamControlsShortcutKey(
@@ -995,6 +944,7 @@ object NativeStreamInputRouter {
         hardwareKeyboardSource: Boolean,
         externalMouseInputDevice: Boolean,
         dpadSource: Boolean,
+        knownTvRemote: Boolean = false,
     ): Boolean =
         // This fallback is for a TV remote's OK button only. Dock/receiver devices can also
         // advertise DPAD and deliver mouse activation as Enter/Center; they must not bypass
@@ -1002,7 +952,7 @@ object NativeStreamInputRouter {
         androidTvProfile &&
             !streamUiActive &&
             !controllerInputDevice &&
-            !hardwareKeyboardSource &&
+            (!hardwareKeyboardSource || knownTvRemote) &&
             !externalMouseInputDevice &&
             dpadSource &&
             (keyCode == KeyEvent.KEYCODE_ENTER ||
@@ -1205,13 +1155,18 @@ object NativeStreamInputRouter {
         return false
     }
 
-    private fun updateNativeUiTouchPointers(event: MotionEvent, width: Int, height: Int) {
+    private fun updateNativeUiTouchPointers(
+        event: MotionEvent,
+        width: Int,
+        height: Int,
+        eventOriginInRoot: Offset? = null,
+    ) {
         if (!event.isFingerTouchEvent()) return
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 nativeUiTouchRouting.beginPointerGesture(
                     pointerId = event.getPointerId(0),
-                    touchesUi = pointerTouchesNativeUi(event, 0, width, height),
+                    touchesUi = pointerTouchesNativeUi(event, 0, width, height, eventOriginInRoot),
                 )
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -1219,7 +1174,7 @@ object NativeStreamInputRouter {
                 if (index in 0 until event.pointerCount) {
                     nativeUiTouchRouting.addPointer(
                         pointerId = event.getPointerId(index),
-                        touchesUi = pointerTouchesNativeUi(event, index, width, height),
+                        touchesUi = pointerTouchesNativeUi(event, index, width, height, eventOriginInRoot),
                     )
                 }
             }
@@ -1258,19 +1213,29 @@ object NativeStreamInputRouter {
             touchesUiNow = pointerTouchesNativeUi(event, index, width, height),
         )
 
-    private fun pointerTouchesNativeUi(event: MotionEvent, index: Int, width: Int, height: Int): Boolean {
+    private fun pointerTouchesNativeUi(
+        event: MotionEvent,
+        index: Int,
+        width: Int,
+        height: Int,
+        eventOriginInRoot: Offset? = null,
+    ): Boolean {
         if (index !in 0 until event.pointerCount) return false
-        val x = event.getX(index)
-        val y = event.getY(index)
+        val origin = eventOriginInRoot ?: inputLayout?.windowOriginInRoot() ?: Offset.Zero
+        val x = event.getX(index) + origin.x
+        val y = event.getY(index) + origin.y
+        val rootSize = inputLayout?.rootSize()
+        val rootWidth = rootSize?.width ?: width
+        val rootHeight = rootSize?.height ?: height
 
         // Narrow edge exclusion zone: 12dp is enough to capture system back-swipe gestures while
         // still allowing game UI elements placed near the screen edges to be reached.
         val density = android.content.res.Resources.getSystem().displayMetrics.density
         val edgeWidthPx = 12f * density
-        val isNearEdge = !androidTvProfile && width > 0 && (x < edgeWidthPx || x > width - edgeWidthPx)
+        val isNearEdge = !androidTvProfile && rootWidth > 0 && (x < edgeWidthPx || x > rootWidth - edgeWidthPx)
         if (isNearEdge) return true
 
-        return nativeUiTouchRouting.touchesRegisteredUi(x, y, width, height)
+        return nativeUiTouchRouting.touchesRegisteredUi(x, y, rootWidth, rootHeight)
     }
 }
 
@@ -1423,8 +1388,14 @@ internal object AndroidControllerInput {
             normalized.contains("fingerprint") ||
             normalized.contains("uinput-fpc") ||
             normalized == "virtual-search" ||
-            normalized == "virtual-remote"
+            normalized == "virtual-remote" ||
+            isKnownTvRemoteName(name)
     }
+
+    // These receivers advertise gamepad sources alongside their TV navigation keys.
+    fun isKnownTvRemoteName(name: String?): Boolean =
+        name.equals("MStar Smart TV IR Receiver", ignoreCase = true) ||
+            name.equals("Smart BLE Remote Consumer Control", ignoreCase = true)
 
     fun controllerFamily(device: InputDevice?): AndroidControllerFamily? =
         device
@@ -1712,6 +1683,16 @@ internal object GamepadButtonMapping {
     const val B = 0x2000
     const val X = 0x4000
     const val Y = 0x8000
+
+    fun resolveKeyCode(keyCode: Int, scanCode: Int, controllerInputDevice: Boolean): Int {
+        if (!controllerInputDevice || keyCode != KeyEvent.KEYCODE_UNKNOWN) return keyCode
+        // Match Android's generic key layout when a device-specific layout omits the stick clicks.
+        return when (scanCode) {
+            317 -> KeyEvent.KEYCODE_BUTTON_THUMBL
+            318 -> KeyEvent.KEYCODE_BUTTON_THUMBR
+            else -> keyCode
+        }
+    }
 
     fun maskForKeyCode(keyCode: Int, controllerActivation: Boolean = false): Int? = when (keyCode) {
         KeyEvent.KEYCODE_MENU -> if (controllerActivation) START else null
