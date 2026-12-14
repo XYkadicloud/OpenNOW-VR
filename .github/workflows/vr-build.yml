@@ -34,6 +34,7 @@ jobs:
           java-version: '17'
 
       - name: Install Android SDK packages for the Cardboard build
+        if: github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -49,6 +50,7 @@ jobs:
       # services.gradle.org occasionally times out mid-download and the whole job goes red for
       # a reason unrelated to the code. Warm (and cache) the distribution with retries first.
       - name: Warm the Gradle distribution (retry transient download timeouts)
+        if: github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -66,6 +68,7 @@ jobs:
           exit 1
 
       - name: Build sdk-debug.aar (assembleDebug, NOT release)
+        if: github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -76,6 +79,17 @@ jobs:
           # The SDK's release build type has minifyEnabled true and would obfuscate its public API.
           ./gradlew --no-daemon --no-configuration-cache :sdk:assembleDebug
           ls -la sdk/build/outputs/aar/
+
+      # This branch keeps the same unmodified Cardboard sources as our v0.9.0 build.
+      - name: Reuse the verified Cardboard 1.36.0 SDK for preview builds
+        if: github.ref_name == 'feature/cardboard-2.6.6'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p sdk/build/outputs/aar
+          cd sdk/build/outputs/aar
+          curl -fL --retry 4 -o sdk-debug.aar https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.9.0/cardboard-sdk-v1.36.0.aar
+          echo '979c4818079e28aff3a9cafe03c42bfc666c9170479114564b3db1bec3770599  sdk-debug.aar' | sha256sum --check
 
       # Regression guard for the VR entry crash: Initialize.java loads "cardboard_sdk_jni".
       # If that .so is missing from the AAR, tapping "enter VR" dies with UnsatisfiedLinkError
@@ -182,6 +196,11 @@ jobs:
           done
           echo "FAIL: Gradle distribution could not be downloaded after 5 attempts" >&2
           exit 1
+
+      - name: Compile Android app and controller tests before the native build
+        shell: bash
+        run: |
+          ./gradlew --no-configuration-cache -Popennow.abis="$OPENNOW_ABIS" :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin -x buildNvst
 
       - name: Run VR JVM unit tests and build the debug + signed release APKs
         shell: bash
