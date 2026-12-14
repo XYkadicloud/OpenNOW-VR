@@ -2,6 +2,10 @@ package com.opencloudgaming.opennow.vr
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Density
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -26,7 +30,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 internal val LocalVrFrames = staticCompositionLocalOf<VrFrames?> { null }
-internal enum class VrRegion { DOCK, KEYBOARD, CONTROLS, DIALOG }
+internal enum class VrRegion { DOCK, KEYBOARD, CONTROLS, DIALOG, STATS }
+internal fun Modifier.vrStatsBounds() = vrBounds(VrRegion.STATS)
 internal fun Modifier.vrDockBounds() = vrBounds(VrRegion.DOCK)
 internal fun Modifier.vrKeyboardBounds() = vrBounds(VrRegion.KEYBOARD)
 internal fun Modifier.vrControlsBounds() = vrBounds(VrRegion.CONTROLS)
@@ -65,8 +70,17 @@ internal class VrFrames {
     @Volatile private var active = false
     @Volatile var dirty = true
 
-    fun attach(owner: Any, region: VrRegion, bounds: VrCrop) { regions[owner] = region to bounds }
-    fun detach(owner: Any) { regions.remove(owner) }
+    var statsVisible by mutableStateOf(false)
+        private set
+
+    fun attach(owner: Any, region: VrRegion, bounds: VrCrop) {
+        regions[owner] = region to bounds
+        if (region == VrRegion.STATS) statsVisible = true
+    }
+
+    fun detach(owner: Any) {
+        if (regions.remove(owner)?.first == VrRegion.STATS) statsVisible = bounds(VrRegion.STATS) != null
+    }
     private fun bounds(region: VrRegion) = regions.values.lastOrNull { it.first == region }?.second
 
     fun activate(enabled: Boolean) {
@@ -92,15 +106,21 @@ internal class VrFrames {
         val h = view.height
         if (w < 2 || h < 2) return
         // Keep the upload budget bounded on high DPI phones. Video is never copied here.
-        val scale = minOf(1f, 1440f / maxOf(w, h), 810f / minOf(w, h))
-        val width = (w * scale).roundToInt().coerceAtLeast(1)
-        val height = (h * scale).roundToInt().coerceAtLeast(1)
+        val full = VrCrop(0, 0, w, h)
+        // A live stream only needs the small stats region. Never copy the game for the HUD.
+        val hud = content == VrContent.GAME
+        val area = if (hud) bounds(VrRegion.STATS)?.inside(full) ?: return else full
+        val region = if (hud) Rect(area.left, area.top, area.right, area.bottom) else null
+        val scale = minOf(1f, 1440f / maxOf(area.width, area.height), 810f / minOf(area.width, area.height))
+        val width = (area.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (area.height * scale).roundToInt().coerceAtLeast(1)
         val old = spare.getAndSet(null)
         val bitmap = if (old != null && old.width == width && old.height == height) old else {
             old?.recycle()
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         }
-        val layout = VrWindowLayout(w, h, bounds(VrRegion.DOCK), bounds(VrRegion.KEYBOARD),
+        val layout = if (hud) VrWindowLayout(width, height, stats = VrCrop(0, 0, width, height))
+        else VrWindowLayout(w, h, bounds(VrRegion.DOCK), bounds(VrRegion.KEYBOARD),
             bounds(VrRegion.CONTROLS), bounds(VrRegion.DIALOG), VrSession.dialogOpen)
         val frame = VrUiFrame(bitmap, layout, content, generation)
         copying = true
@@ -125,7 +145,7 @@ internal class VrFrames {
         // underlying decoder SurfaceView are separately composed by SurfaceFlinger.
         if (Build.VERSION.SDK_INT >= 26) {
             try {
-                PixelCopy.request(window, bitmap, { complete(it == PixelCopy.SUCCESS, it) }, handler)
+                PixelCopy.request(window, region, bitmap, { complete(it == PixelCopy.SUCCESS, it) }, handler)
             } catch (_: IllegalArgumentException) {
                 complete(false) // Window surface was replaced during rotation.
             }
@@ -133,7 +153,8 @@ internal class VrFrames {
             try {
                 bitmap.eraseColor(0)
                 val canvas = Canvas(bitmap)
-                canvas.scale(width.toFloat() / w, height.toFloat() / h)
+                canvas.scale(width.toFloat() / area.width, height.toFloat() / area.height)
+                canvas.translate(-area.left.toFloat(), -area.top.toFloat())
                 view.draw(canvas)
                 complete(true)
             } catch (error: RuntimeException) {
@@ -156,7 +177,7 @@ internal fun VrWorkspace(window: Window, content: @Composable () -> Unit) {
         LaunchedEffect(input) { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
         val screen by VrSession.content.collectAsStateWithLifecycle()
         val menu by VrSession.menuOpen.collectAsStateWithLifecycle()
-        if (!menu && screen != VrContent.GAME) {
+        if (!menu && (screen != VrContent.GAME || frames.statsVisible)) {
             LaunchedEffect(window, owner, screen) {
                 owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     frames.activate(true)
@@ -166,8 +187,8 @@ internal fun VrWorkspace(window: Window, content: @Composable () -> Unit) {
                     try {
                         var ticks = 0
                         while (isActive) {
-                            delay(40)
-                            if (frames.dirty || ++ticks >= 12) {
+                            delay(if (screen == VrContent.GAME) 250L else 40L)
+                            if (frames.dirty || ++ticks >= 12 || screen == VrContent.GAME) {
                                 frames.capture(window, screen)
                                 ticks = 0
                             }
@@ -182,7 +203,16 @@ internal fun VrWorkspace(window: Window, content: @Composable () -> Unit) {
     }
     CompositionLocalProvider(LocalVrFrames provides frames) {
         Box(Modifier.fillMaxSize()) {
-            content()
+            // Keep a usable line length on ultrawide devices, even at low emulator density.
+            // Retain the physical density for the Cardboard SurfaceView and for every 2D screen.
+            val device = LocalDensity.current
+            val config = LocalConfiguration.current
+            val scale = if (enabled) minOf(config.screenWidthDp / 960f, config.screenHeightDp / 365f)
+                .coerceAtLeast(1f) else 1f
+            val density = remember(device, scale) {
+                if (scale == 1f) device else Density(device.density * scale, device.fontScale)
+            }
+            CompositionLocalProvider(LocalDensity provides density, content = content)
             VrModeHost()
         }
     }

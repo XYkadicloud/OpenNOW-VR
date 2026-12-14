@@ -3,6 +3,16 @@ package com.opencloudgaming.opennow.vr
 import kotlin.math.abs
 import kotlin.math.max
 
+/** Only controller MENU/BACK use these aliases. Preserve the original event for the cloud. */
+internal fun vrShortcutKey(key: Int, controller: Boolean): Int = when {
+    !controller -> key
+    key == android.view.KeyEvent.KEYCODE_MENU -> VrKeys.BUTTON_START
+    key == VrKeys.BACK -> VrKeys.BUTTON_SELECT
+    else -> key
+}
+
+internal fun vrUiKey(key: Int): Int = if (key == VrKeys.BUTTON_SELECT) VrKeys.BACK else key
+
 /** The compositor and the controller always follow the same screen. Only GAME accepts cloud input. */
 enum class VrContent {
     APP, GAME, GAME_UI;
@@ -31,17 +41,24 @@ internal class VrButtonOwnership {
 
     val isDraining: Boolean get() = draining.isNotEmpty()
 
-    fun consume(device: Int, key: Int, action: Int, repeat: Int, track: Boolean = true): Boolean {
+    fun consume(
+        device: Int, key: Int, action: Int, repeat: Int, track: Boolean = true,
+        localUi: Boolean = false, canceled: Boolean = false,
+    ): Boolean {
         val id = (device.toLong() shl 32) or (key.toLong() and 0xffffffffL)
+        val confirm = localUi && (key == VrKeys.BUTTON_A || key == VrKeys.DPAD_CENTER)
         when (action) {
             VrKeys.ACTION_UP -> {
-                held.remove(id)
-                return draining.remove(id)
+                val wasDown = held.remove(id)
+                // Keyboard, layout editor and Compose all activate on UP. A release alone
+                // must never confirm a newly focused control on a different screen.
+                return draining.remove(id) || (confirm && (!wasDown || canceled))
             }
             VrKeys.ACTION_DOWN -> {
                 // A fresh down may follow disconnection, sleep or another window taking focus.
                 if (repeat == 0) draining.remove(id)
                 if (id in draining) return true
+                if (confirm && (repeat > 0 || id in held)) return true
                 if (track) held.add(id)
             }
         }

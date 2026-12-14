@@ -446,14 +446,16 @@ class VrMenuModelTest {
     fun windowOnlyMovesWhenSelectionPassesItsBottomEdge() {
         val env = VrMenuModel.pages[3]
         val first = VrMenuModel.firstIndexOf(env)
-        // The first ten rows all render in the top window.
+        // The first five rows all render in the top window.
         (0 until VrMenuModel.VISIBLE_ROWS).forEach { row ->
             assertEquals(0, VrMenuModel.visibleWindowFor(env, first + row).first)
         }
         // Each further row scrolls the window by exactly one.
-        assertEquals(1, VrMenuModel.visibleWindowFor(env, first + 10).first)
-        assertEquals(2, VrMenuModel.visibleWindowFor(env, first + 11).first)
-        assertEquals(3, VrMenuModel.visibleWindowFor(env, first + 12).first)
+        for (row in VrMenuModel.VISIBLE_ROWS until VrMenuModel.itemsFor(env).size) {
+            val window = VrMenuModel.visibleWindowFor(env, first + row)
+            assertEquals(row - VrMenuModel.VISIBLE_ROWS + 1, window.first)
+            assertEquals(row, window.last)
+        }
         // Going back up returns to the top window (stateless).
         assertEquals(0, VrMenuModel.visibleWindowFor(env, first).first)
     }
@@ -470,6 +472,18 @@ class VrMenuModelTest {
         assertEquals(3, small.last - small.first + 1)
         assertEquals(VrMenuModel.itemsFor(env).size - 3, small.first)
         assertEquals(last, small.last)
-        assertEquals(10, VrMenuModel.VISIBLE_ROWS)
+        assertEquals(5, VrMenuModel.VISIBLE_ROWS)
+    }
+
+    @Test fun displayPageScrollsAndShorterPagesHaveNoEmptyItems() {
+        val display = VrMenuModel.pages.first()
+        assertEquals(0..4, VrMenuModel.visibleWindowFor(display, 0))
+        assertEquals(1..5, VrMenuModel.visibleWindowFor(display, 5))
+        assertEquals(5..9, VrMenuModel.visibleWindowFor(display, 9))
+        for (page in VrMenuModel.pages.filter { VrMenuModel.itemsFor(it).size <= VrMenuModel.VISIBLE_ROWS }) {
+            val all = VrMenuModel.itemsFor(page).indices
+            assertEquals(all, VrMenuModel.visibleWindowFor(page, VrMenuModel.firstIndexOf(page)))
+            assertEquals(all, VrMenuModel.visibleWindowFor(page, VrMenuModel.lastIndexOf(page)))
+        }
     }
 }

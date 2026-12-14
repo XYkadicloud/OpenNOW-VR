@@ -53,6 +53,8 @@ import com.opencloudgaming.opennow.vr.VrWorkspace
 import com.opencloudgaming.opennow.vr.VrDialogHost
 import com.opencloudgaming.opennow.vr.VrKeyboardHost
 import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.vrShortcutKey
+import com.opencloudgaming.opennow.vr.vrUiKey
 
 class MainActivity : ComponentActivity() {
     private val viewModel: OpenNowViewModel by viewModels()
@@ -184,6 +186,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         VrSession.openStreamControls = NativeStreamInputRouter::openVrStreamControls
+        VrSession.sendGameKey = NativeStreamInputRouter::dispatchVrGameKey
         VrSession.onInputOwnerChanged = {
             vrRepeatJob?.cancel()
             vrStick.reset()
@@ -337,15 +340,19 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         mascotActivity.onKey(event)
-        val controllerBack = VrSession.enabled.value && event.keyCode == KeyEvent.KEYCODE_BACK &&
+        val controllerAlias = VrSession.enabled.value &&
+            (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU) &&
             AndroidControllerInput.isControllerEvent(event.source, event.deviceId)
         if (VrSession.enabled.value && event.isAndroidVolumeKey()) return super.dispatchKeyEvent(event)
-        if (VrSession.onKeyEvent(event, controllerBack)) return true
+        // Older pads send MENU/BACK for START/SELECT. Share the normalization with the
+        // VR keyboard and navigation, while retaining the original event for game input.
+        val shortcutKey = vrShortcutKey(event.keyCode, controllerAlias)
+        if (VrSession.onKeyEvent(event, shortcutKey)) return true
         if (VrSession.enabled.value) {
             if (VrSession.content.value == VrContent.GAME) {
                 NativeStreamInputRouter.dispatchVrGameKey(event)
             } else {
-                dispatchVrUiKey(event)
+                dispatchVrUiKey(event, shortcutKey)
             }
             return true
         }
@@ -384,8 +391,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Enter Compose directly. Falling through to Activity.dispatchKeyEvent would re-enter VR. */
-    private fun dispatchVrUiKey(event: KeyEvent) {
-        val key = event.keyCode
+    private fun dispatchVrUiKey(event: KeyEvent, shortcutKey: Int = event.keyCode) {
+        val key = vrUiKey(shortcutKey)
         if (VrSession.keyboardKey?.invoke(key, event.action, event.repeatCount) == true) return
         if (!VrSession.dialogOpen && VrSession.layoutKey?.invoke(key, event.action, event.repeatCount) == true) return
         when (key) {
@@ -709,6 +716,7 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) VrSession.setEnabled(false)
         VrSession.requestCameraPermission = null
         VrSession.openStreamControls = null
+        VrSession.sendGameKey = null
         VrSession.onInputOwnerChanged = null
         vrRepeatJob?.cancel()
         externalMousePointerCaptureEnabled = false

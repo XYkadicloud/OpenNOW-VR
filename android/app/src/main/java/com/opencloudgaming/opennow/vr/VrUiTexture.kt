@@ -19,6 +19,8 @@ internal class VrUiTexture(private val frames: VrFrames) {
             ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder())
                 .asFloatBuffer().apply { put(values); position(0) }
 
+        val count = plane.positions.size / 3
+        val primitive = if (plane.triangles) GLES20.GL_TRIANGLES else GLES20.GL_TRIANGLE_STRIP
         val position = buffer(plane.positions)
         val uv = buffer(plane.uv)
     }
@@ -34,7 +36,7 @@ internal class VrUiTexture(private val frames: VrFrames) {
     }
 
     fun begin(screen: VrContent, menu: Boolean): Boolean {
-        if (screen == VrContent.GAME || menu) {
+        if (menu) {
             generation = -1
             return false
         }
@@ -74,7 +76,7 @@ internal class VrUiTexture(private val frames: VrFrames) {
             GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
         }
         if (layout != frame.layout || content != frame.content) {
-            meshes = VrWindowGeometry.build(frame.layout, frame.content).map(::Mesh)
+            meshes = VrWindowGeometry.build(frame.layout, frame.content).map { Mesh(VrSpatialMesh.build(it)) }
             layout = frame.layout
             content = frame.content
         }
@@ -89,7 +91,7 @@ internal class VrUiTexture(private val frames: VrFrames) {
             val mesh = meshes[i++]
             GLES20.glVertexAttribPointer(position, 3, GLES20.GL_FLOAT, false, 12, mesh.position)
             GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 8, mesh.uv)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDrawArrays(mesh.primitive, 0, mesh.count)
         }
         GLES20.glDisableVertexAttribArray(position)
         GLES20.glDisableVertexAttribArray(uv)

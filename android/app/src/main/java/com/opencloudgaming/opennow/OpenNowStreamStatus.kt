@@ -97,11 +97,17 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
+import com.opencloudgaming.opennow.vr.VrSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -125,16 +131,32 @@ internal fun StreamKeyboardBar(
     onEsc: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    inVr: Boolean = VrSession.enabled.collectAsStateWithLifecycle().value,
 ) {
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val transformation = remember(inVr) {
+        if (inVr) PasswordVisualTransformation() else VisualTransformation.None
+    }
     var clearConfirmationOpen by remember { mutableStateOf(false) }
     var neverAskAgain by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(80)
-        runCatching { inputFocusRequester.requestFocus() }
-        keyboardController?.show()
+    var vrKeyboardShown by remember { mutableStateOf(false) }
+    val vrInset = LocalVrKeyboardInset.current
+    // Zero is normal before the editor connects. B and START clear focus after their actions,
+    // so close the bar only when the connected keyboard disappears.
+    LaunchedEffect(inVr, vrInset) {
+        if (inVr && vrInset > 0.dp) vrKeyboardShown = true
+        else if (vrKeyboardShown) onDone()
+    }
+    LaunchedEffect(inVr) {
+        if (inVr) {
+            requestFocusWithRetry(inputFocusRequester, initialDelayMs = 0)
+        } else {
+            delay(80)
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
     Surface(
         modifier = modifier
@@ -165,11 +187,14 @@ internal fun StreamKeyboardBar(
                     .height(52.dp)
                     .focusRequester(inputFocusRequester),
                 singleLine = true,
+                visualTransformation = transformation,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = Color.White,
                     fontWeight = FontWeight.Medium,
                 ),
-                placeholder = { Text(stringResource(R.string.stream_text_placeholder), color = TextMuted) },
+                placeholder = {
+                    Text(if (inVr) "云端输入" else stringResource(R.string.stream_text_placeholder), color = TextMuted)
+                },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
@@ -180,12 +205,20 @@ internal fun StreamKeyboardBar(
                     unfocusedContainerColor = Color.Black.copy(alpha = 0.42f),
                 ),
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Text,
+                    keyboardType = if (inVr) KeyboardType.Password else KeyboardType.Text,
                     autoCorrectEnabled = false,
                     imeAction = ImeAction.Send,
                 ),
                 keyboardActions = KeyboardActions(onSend = { onEnter() }),
             )
+            if (inVr) {
+                Text(
+                    "X 删除    Y 大小写\nB 收起    START 回车",
+                    color = VrAccent, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                )
+                return@Row
+            }
             TextButton(
                 onClick = {
                     val start = value.selection.min

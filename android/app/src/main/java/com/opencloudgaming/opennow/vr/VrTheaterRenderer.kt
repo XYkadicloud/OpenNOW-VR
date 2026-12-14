@@ -1544,176 +1544,114 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // screen-space GL overlay in onFinishFrame() — see drawScreenSpaceAlignmentLine().
     }
 
-    /**
-     * MODERN TWO-LEVEL SETTINGS PANEL. Category chips on top, then ONLY the active page's rows as
-     * rounded cards with value readouts and progress tracks. LB/RB switch pages, D-pad UP/DOWN
-     * select a row. Numeric rows are edited ONLY after A arms editing (banner turns into "编辑中"),
-     * and only the left stick can move a value.
-     */
+    /** Five large rows share their vertical rhythm with the category list on the left. */
     private fun drawMenu(canvas: Canvas, s: VrSettings) {
         val title = titlePaint ?: return
         val label = bodyPaint ?: return
         val value = valuePaint ?: return
         val hint = hintPaint ?: return
         val card = menuCardPaint ?: return
-        val stroke = menuCardStrokePaint ?: return
         val accent = menuAccentPaint ?: return
         val track = menuTrackPaint ?: return
         val progress = menuProgressPaint ?: return
         val tab = menuTabPaint ?: return
-        val rect = selectedRect ?: return
         val c = MENU_COLORS
+        val page = VrSession.menuPage.value
+        val items = VrMenuModel.itemsFor(page)
+        val selected = VrMenuModel.clampToPage(VrSession.selectedIndex.value, page)
+        val selectedRow = selected - VrMenuModel.firstIndexOf(page)
+        val window = VrMenuModel.visibleWindowFor(page, selected)
+        val current = items[selectedRow]
+        val editing = VrSession.editMode.value && current.kind == VrMenuItemKind.RANGE
+        val focusColor = if (editing) Color.rgb(255, 200, 100) else c[4]
+        val firstY = 62f
+        val rowHeight = MENU_ROW_HEIGHT - 8f
+        val lastY = firstY + VrMenuModel.VISIBLE_ROWS * MENU_ROW_HEIGHT - 8f
 
         canvas.drawPaint(menuGradientPaint ?: return)
-
-        // ---- Header -------------------------------------------------------------------------
-        accent.color = c[4]
-        canvas.drawRoundRect(24f, 20f, 30f, 58f, 3f, 3f, accent)
+        title.textSize = 31f
         title.color = c[6]
-        title.textSize = 30f
-        canvas.drawText("VR 设置", 44f, 46f, title)
-        val page = VrSession.menuPage.value
-        val pageNumber = VrMenuModel.pageIndex(page) + 1
-        value.color = c[4]
-        value.textSize = 17f
-        val counter = String.format(Locale.US, "%02d / %02d", pageNumber, VrMenuModel.pages.size)
-        canvas.drawText(counter, 744f - value.measureText(counter), 44f, value)
-        hint.color = c[7]
-        hint.textSize = 14f
-        val closeHint = "B 返回"
-        canvas.drawText(closeHint, 744f - hint.measureText(closeHint), 62f, hint)
+        canvas.drawText("VR 设置", 26f, 42f, title)
+        value.textSize = 24f
+        value.color = focusColor
+        val position = "${selectedRow + 1} / ${items.size}"
+        canvas.drawText(position, 734f - value.measureText(position), 41f, value)
+        if (editing) canvas.drawText("编辑中", 168f, 41f, value)
 
-        // ---- Category chips (second level) --------------------------------------------------
-        val chipW = 138f
-        val chipH = 28f
-        val chipGap = 8f
-        val chipY = 70f
-        VrMenuModel.pages.forEachIndexed { i, p ->
-            val left = 24f + i * (chipW + chipGap)
-            val active = p == page
-            tab.color = if (active) c[4] else c[2]
-            rect.set(left, chipY, left + chipW, chipY + chipH)
-            canvas.drawRoundRect(rect, 14f, 14f, tab)
-            hint.color = if (active) c[1] else c[7]
-            hint.textSize = 15f
-            val chipLabel = p.title
-            canvas.drawText(
-                chipLabel,
-                left + (chipW - hint.measureText(chipLabel)) / 2f,
-                chipY + 19f,
-                hint,
-            )
-        }
-        stroke.color = c[3]
-        rect.set(24f, 106f, 744f, 107.5f)
-        canvas.drawRoundRect(rect, 1f, 1f, stroke)
-
-        // ---- Scrolling window. The panel bitmap is FIXED at 768x432, so the menu scrolls
-        // instead of growing: any number of future settings stays reachable. ---------------------
-        val pageItems = VrMenuModel.itemsFor(page)
-        val total = pageItems.size
-        val selected = VrSession.selectedIndex.value
-        val firstIndex = VrMenuModel.firstIndexOf(page)
-        val window = VrMenuModel.visibleWindowFor(page, selected)
-        val rowsShown = window.last - window.first + 1
-        val rowTop0 = 154f
-        val rowH = MENU_ROW_HEIGHT
-        val needScroll = total > rowsShown
-
-        // ---- Banner: help text + row counter, or the "editing" state ------------------------
-        val editing = VrSession.editMode.value
-        card.color = if (editing) Color.argb(46, 77, 200, 255) else c[2]
-        rect.set(24f, 114f, 744f, 146f)
-        canvas.drawRoundRect(rect, 12f, 12f, card)
-        stroke.color = if (editing) c[4] else c[3]
-        canvas.drawRoundRect(rect, 12f, 12f, stroke)
-        hint.color = if (editing) c[4] else c[7]
-        hint.textSize = 15f
-        val banner = if (editing) {
-            "编辑中 · 左摇杆 ←→ 细调 / ↑↓ 快调 · A 完成 · B 返回"
-        } else {
-            page.subtitle + "  ·  ↑↓/摇杆 选择  LB/RB 换页  A 编辑/开关"
-        }
-        canvas.drawText(banner, 36f, 135f, hint)
-        if (needScroll) {
-            hint.color = c[4]
-            hint.textSize = 14f
-            val counter2 = "${window.first + 1}-${window.last + 1}/$total ↓到底自动下翻"
-            canvas.drawText(counter2, 736f - hint.measureText(counter2), 135f, hint)
-        }
-
-        // ---- Rows (ONLY the visible window) -------------------------------------------------
-        for (row in window) {
-            val item = pageItems[row]
-            val index = firstIndex + row
-            val top = rowTop0 + (row - window.first) * rowH
-            val isSelected = index == selected
-            card.color = if (isSelected) Color.argb(235, 30, 42, 66) else c[2]
-            rect.set(24f, top, 744f, top + rowH - 4f)
-            canvas.drawRoundRect(rect, 10f, 10f, card)
-            stroke.color = if (isSelected) c[4] else c[3]
-            stroke.strokeWidth = if (isSelected) 2f else 1f
-            canvas.drawRoundRect(rect, 10f, 10f, stroke)
-            if (isSelected) {
+        // A narrow marker identifies the category. Only the focused setting has a solid fill.
+        label.textSize = 26f
+        VrMenuModel.pages.forEachIndexed { i, category ->
+            val top = firstY + i * MENU_ROW_HEIGHT
+            val active = category == page
+            if (active) {
+                tab.color = c[2]
+                canvas.drawRoundRect(20f, top, 146f, top + rowHeight, 12f, 12f, tab)
                 accent.color = c[4]
-                canvas.drawRoundRect(24f, top + 2f, 28f, top + rowH - 6f, 2f, 2f, accent)
+                canvas.drawRoundRect(20f, top + 10f, 26f, top + rowHeight - 10f, 3f, 3f, accent)
             }
+            label.color = if (active) c[4] else c[7]
+            canvas.drawText(category.title, 83f - label.measureText(category.title) / 2f, top + 36f, label)
+        }
 
-            label.color = if (isSelected) c[6] else c[7]
-            label.textSize = 18f
-            val marker = if (isSelected) "▸ " else "   "
-            canvas.drawText(marker + item.label, 40f, top + 20f, label)
+        for (row in window) {
+            val item = items[row]
+            val top = firstY + (row - window.first) * MENU_ROW_HEIGHT
+            val center = top + rowHeight / 2f
+            val chosen = row == selectedRow
+            card.color = if (chosen) focusColor else c[2]
+            canvas.drawRoundRect(164f, top, 736f, top + rowHeight, 12f, 12f, card)
+            label.color = if (chosen) c[1] else c[6]
+            canvas.drawText(item.label, 182f, center + 9f, label)
 
             val display = VrMenuModel.display(s, item.id)
+            value.color = if (chosen) c[1] else c[4]
+            val valueEnd = if (item.kind == VrMenuItemKind.TOGGLE) 650f else 716f
+            val valueLeft = valueEnd - value.measureText(display)
+            canvas.drawText(display, valueLeft, center + 8f, value)
             if (item.kind == VrMenuItemKind.TOGGLE) {
                 val on = VrMenuModel.rawValue(s, item.id) >= 0.5f
-                tab.color = if (on) c[4] else c[5]
-                rect.set(668f, top + 3f, 736f, top + rowH - 7f)
-                canvas.drawRoundRect(rect, 11f, 11f, tab)
-                value.color = if (on) c[1] else c[7]
-                value.textSize = 15f
-                canvas.drawText(
-                    display,
-                    668f + (68f - value.measureText(display)) / 2f,
-                    top + 20f,
-                    value,
-                )
-            } else {
-                value.color = if (isSelected) c[4] else c[6]
-                value.textSize = 17f
-                canvas.drawText(display, 736f - value.measureText(display), top + 20f, value)
-            }
-
-            if (item.kind == VrMenuItemKind.RANGE) {
+                track.color = if (chosen) c[1] else if (on) c[4] else c[5]
+                canvas.drawRoundRect(664f, center - 14f, 718f, center + 14f, 14f, 14f, track)
+                accent.color = if (chosen) focusColor else if (on) c[1] else c[6]
+                canvas.drawCircle(if (on) 704f else 678f, center, 10f, accent)
+            } else if (item.kind == VrMenuItemKind.RANGE) {
+                val left = 370f
+                val right = minOf(570f, valueLeft - 24f)
                 val span = (item.max - item.min).coerceAtLeast(0.0001f)
-                val frac = ((VrMenuModel.rawValue(s, item.id) - item.min) / span).coerceIn(0f, 1f)
-                track.color = c[5]
-                rect.set(40f, top + 25f, 300f, top + 27f)
-                canvas.drawRoundRect(rect, 1f, 1f, track)
-                progress.color = if (isSelected) c[4] else c[7]
-                rect.set(40f, top + 25f, 40f + 260f * frac, top + 27f)
-                canvas.drawRoundRect(rect, 1f, 1f, progress)
+                val fraction = ((VrMenuModel.rawValue(s, item.id) - item.min) / span).coerceIn(0f, 1f)
+                val thumb = left + (right - left) * fraction
+                track.color = if (chosen) Color.argb(68, 4, 6, 12) else c[5]
+                progress.color = if (chosen) c[1] else c[4]
+                canvas.drawRoundRect(left, center - 3f, right, center + 3f, 3f, 3f, track)
+                canvas.drawRoundRect(left, center - 3f, thumb, center + 3f, 3f, 3f, progress)
+                canvas.drawCircle(thumb, center, if (chosen && editing) 11f else 8f, progress)
             }
         }
 
-        // ---- Scroll bar in the right gutter (744..768) ---------------------------------------
-        // A visible thumb + track makes it obvious there ARE rows below/above, and how far down
-        // the list currently is. Only drawn when the page actually overflows.
-        if (needScroll) {
-            val trackX = 752f
-            val trackTop = rowTop0
-            val trackBottom = rowTop0 + rowsShown * rowH - 6f
+        if (items.size > VrMenuModel.VISIBLE_ROWS) {
+            val unit = (lastY - firstY) / items.size
             track.color = c[5]
-            rect.set(trackX, trackTop, trackX + 4f, trackBottom)
-            canvas.drawRoundRect(rect, 2f, 2f, track)
-            val maxStart = (total - rowsShown).coerceAtLeast(1)
-            val thumbH = (trackBottom - trackTop) * rowsShown.toFloat() / total.toFloat()
-            val thumbTop = trackTop + (trackBottom - trackTop - thumbH) *
-                window.first.toFloat() / maxStart.toFloat()
+            canvas.drawRoundRect(744f, firstY, 749f, lastY, 3f, 3f, track)
             progress.color = c[4]
-            rect.set(trackX - 1f, thumbTop, trackX + 5f, thumbTop + thumbH)
-            canvas.drawRoundRect(rect, 3f, 3f, progress)
+            canvas.drawRoundRect(
+                744f, firstY + window.first * unit, 749f, firstY + (window.last + 1) * unit,
+                3f, 3f, progress,
+            )
         }
+
+        val help = if (editing) {
+            "左摇杆 ←→ 微调   ↑↓ 快调     A 完成     B 返回"
+        } else {
+            val action = when (current.kind) {
+                VrMenuItemKind.RANGE -> "编辑"
+                VrMenuItemKind.ENUM, VrMenuItemKind.TOGGLE -> "切换"
+                VrMenuItemKind.ACTION -> "确认"
+            }
+            "LB / RB 换页     ↑↓ 选择     A $action     B 返回"
+        }
+        hint.color = if (editing) focusColor else c[6]
+        hint.textSize = 22f
+        canvas.drawText(help, (PANEL_W - hint.measureText(help)) / 2f, 409f, hint)
     }
 
     private fun rebuildMesh() {
@@ -1724,7 +1662,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // The menu is a fixed 16:9 board; the stream quad follows the real decoded aspect.
         val aspect = if (lastMenuOpen) MENU_ASPECT else VrSession.videoAspect
         val mesh = if (lastMenuOpen) {
-            VrScreenGeometry.build(0.88f, 1.65f, 0f, 0f, MENU_ASPECT, 1)
+            VrScreenGeometry.build(0.92f, 1.62f, 0f, .48f, MENU_ASPECT)
         } else VrScreenGeometry.build(s, aspect, segments)
         positionBuffer.clear()
         positionBuffer.put(mesh.positions)
@@ -2102,10 +2040,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         const val PANEL_W = 768
         const val PANEL_H = 432
         const val MENU_ASPECT = 16f / 9f
-        // 10 rows * 27px starting at y=154 = 424, inside the 432px-tall panel bitmap.
-        // VrMenuModel.VISIBLE_ROWS is the SINGLE source of truth for how many rows fit; any page
-        // with more rows SCROLLS (see VrMenuModel.visibleWindowFor) instead of overflowing.
-        const val MENU_ROW_HEIGHT = 27f
+        // Five rows at y=62..364 leave room for the title and the controller hints.
+        const val MENU_ROW_HEIGHT = 62f
 
         /** [gradient start, gradient end, card, stroke, accent, track, primary text, muted text]. */
         val MENU_COLORS: IntArray = intArrayOf(

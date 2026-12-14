@@ -8,8 +8,13 @@ sealed class VrCommand {
     /** Let the original stream input pipeline handle this event unchanged. */
     object PassThrough : VrCommand()
 
-    /** Swallowed by the VR layer (only happens while the VR settings panel is open). */
+    /** Swallowed by the VR layer, including while deciding whether a press is a shortcut. */
     object Consumed : VrCommand()
+    /** An unclaimed short press. Send one complete DOWN/UP pair to the game. */
+    object GameTap : VrCommand()
+    /** A short START+SELECT chord has the same Guide meaning as SteamOverlayChordState. */
+    object GameGuideTap : VrCommand()
+    object OpenStreamControls : VrCommand()
 
     object ToggleVrMode : VrCommand()
     /** L2+R2 long-press: FLIP passthroughEnabled only. Layout stays whatever the settings say. */
@@ -33,7 +38,8 @@ sealed class VrCommand {
  *    deliberate act via the phone's BACK key or the "退出 VR" menu row. START+SELECT and
  *    HOME/MODE are NOT single-press shortcuts: the
  *    settings panel opens only after a LONG PRESS (>= VrKeys.MENU_LONG_PRESS_MS) so a stray tap
- *    in game can never open it. Short presses pass straight through to the game unchanged. The
+ *    in game can never open it. In GAME, START alone opens the stream controls. Defer these
+ *    three keys until release so that opening either panel never also pauses the game. The
  *    hold timer starts on the initial ACTION_DOWN that completes the combination, NOT on the first
  *    OS key-repeat (see the note in onKey for why).
  *  - When the panel is open, D-pad UP/DOWN and the LEFT STICK's vertical axis BOTH select a row;
@@ -67,10 +73,7 @@ class VrGamepadRouter {
     private var lastKeyRepeatMs = Long.MIN_VALUE
     /** Last normalised AXIS_HAT_Y (-1/0/1) so a held hat direction fires only ONCE. */
     private var lastHatY = 0f
-    /** Time when a menu long-press hold began. Long.MIN_VALUE = no hold in progress. */
-    private var menuHoldStartMs = Long.MIN_VALUE
-    /** Latches once a long-press fired, until the hold is released, so repeats cannot re-toggle. */
-    private var menuHoldFired = false
+    private val menuHolds = mutableMapOf<Int, MenuHold>()
     /** Time when the L2+R2 hold began. Long.MIN_VALUE = no hold in progress. */
     private var passthroughHoldStartMs = Long.MIN_VALUE
     /** Latches once the L2+R2 long-press fired, until one of the triggers is released. */
@@ -81,22 +84,27 @@ class VrGamepadRouter {
         comboFired = false
         lastAxisMs = Long.MIN_VALUE
         lastKeyRepeatMs = Long.MIN_VALUE
-        menuHoldStartMs = Long.MIN_VALUE
-        menuHoldFired = false
+        menuHolds.clear()
         clearPassthroughHold()
         editing = false
         lastHatY = 0f
     }
 
-    fun onKey(keyCode: Int, action: Int, isGamepad: Boolean, timeMs: Long = 0L): VrCommand {
+    fun onKey(
+        keyCode: Int, action: Int, isGamepad: Boolean, timeMs: Long = 0L,
+        gameActive: Boolean = false, deviceId: Int = 0, canceled: Boolean = false,
+    ): VrCommand {
         if (!isGamepad) return VrCommand.PassThrough
+        if (vrEnabled && !menuOpen && keyCode in VrKeys.MENU_CLOSE_KEYS) {
+            val hold = menuHolds.getOrPut(deviceId) { MenuHold() }
+            val command = hold.onKey(keyCode, action, timeMs, gameActive, canceled)
+            if (hold.empty) menuHolds.remove(deviceId)
+            return command
+        }
         if (action == VrKeys.ACTION_UP) {
             pressed.remove(keyCode)
             lastKeyRepeatMs = Long.MIN_VALUE
             if (!comboPressed()) comboFired = false
-            // Releasing any key of the hold cancels the timer and clears the latch, so the user
-            // must deliberately press-and-hold again to toggle the menu a second time.
-            if (!menuHoldActive()) clearMenuHold()
             // Releasing EITHER trigger drops the hold, so a fresh deliberate long-press is
             // required for the next ON/OFF toggle. OS key-repeat alone can never re-fire it.
             if (!passthroughComboHeld()) clearPassthroughHold()
@@ -118,14 +126,13 @@ class VrGamepadRouter {
         // independent: a held trigger pair can never accidentally look like the VR toggle.
         val passthroughComboNow = passthroughComboHeld()
         val shoulderDown = keyCode == VrKeys.BUTTON_L1 || keyCode == VrKeys.BUTTON_R1
-        if (!menuOpen && comboNow) {
+        if (!menuOpen && !gameActive && comboNow) {
             if (!comboBefore && shoulderDown && !comboFired) {
                 comboFired = true
                 return VrCommand.ToggleVrMode
             }
-            // Suppressed while the menu is open (shoulders page it), and a held/repeated combo
-            // must never reach the stream game either.
-            if (menuOpen || alreadyDown || comboFired) return VrCommand.Consumed
+            // In the game both shoulders belong to the cloud, including other simultaneous keys.
+            if (alreadyDown || comboFired) return VrCommand.Consumed
         }
         // Some Bluetooth controllers emit no repeat at all. Android schedules pollHolds at
         // the same deadline as this path. Both use the same latches, so only one can fire.
@@ -152,15 +159,6 @@ class VrGamepadRouter {
         ) {
             passthroughHoldStartMs = timeMs
         }
-        // Start the clock at the second DOWN, independent of the OS repeat delay.
-        if (vrEnabled && menuHoldActive()) {
-            if (menuHoldStartMs == Long.MIN_VALUE) {
-                menuHoldStartMs = timeMs
-            }
-        } else {
-            clearMenuHold()
-        }
-        // No single key opens the menu on its own.
         return VrCommand.PassThrough
     }
 
@@ -256,9 +254,7 @@ class VrGamepadRouter {
 
     internal fun nextHoldMs(): Long? {
         if (!vrEnabled || menuOpen) return null
-        val menu = if (!menuHoldFired && menuHoldStartMs != Long.MIN_VALUE) {
-            menuHoldStartMs + VrKeys.MENU_LONG_PRESS_MS
-        } else Long.MAX_VALUE
+        val menu = menuHolds.values.minOfOrNull { it.deadline } ?: Long.MAX_VALUE
         val camera = if (!passthroughHoldFired && passthroughHoldStartMs != Long.MIN_VALUE) {
             passthroughHoldStartMs + VrKeys.PASSTHROUGH_LONG_PRESS_MS
         } else Long.MAX_VALUE
@@ -267,12 +263,7 @@ class VrGamepadRouter {
 
     internal fun pollHolds(nowMs: Long): VrCommand {
         if (!vrEnabled || menuOpen) return VrCommand.PassThrough
-        if (!menuHoldFired && menuHoldActive() && menuHoldStartMs != Long.MIN_VALUE &&
-            nowMs - menuHoldStartMs >= VrKeys.MENU_LONG_PRESS_MS
-        ) {
-            menuHoldFired = true
-            return VrCommand.ToggleMenu
-        }
+        for (hold in menuHolds.values) hold.poll(nowMs)?.let { return it }
         if (!passthroughHoldFired && passthroughComboHeld() && passthroughHoldStartMs != Long.MIN_VALUE &&
             nowMs - passthroughHoldStartMs >= VrKeys.PASSTHROUGH_LONG_PRESS_MS
         ) {
@@ -286,16 +277,68 @@ class VrGamepadRouter {
         pressed.contains(a) && pressed.contains(b)
     }
 
-    /** True while START+SELECT are both held, OR the HOME/MODE key is held. */
-    private fun menuHoldActive(): Boolean {
-        val combo = VrKeys.MENU_LONG_PRESS_COMBO
-        val bothHeld = pressed.contains(combo[0]) && pressed.contains(combo[1])
-        return bothHeld || pressed.contains(VrKeys.BUTTON_MODE)
-    }
+    /** The settings chord supersedes solo START, even when SELECT was pressed second.
+     * Releasing SELECT early must not turn that same START hold into a different shortcut. */
+    private class MenuHold {
+        private val keys = mutableSetOf<Int>()
+        val empty get() = keys.isEmpty()
+        private var pending: VrCommand? = null
+        private var fired = false
+        var deadline = Long.MAX_VALUE
+            private set
 
-    private fun clearMenuHold() {
-        menuHoldStartMs = Long.MIN_VALUE
-        menuHoldFired = false
+        fun onKey(key: Int, action: Int, now: Long, game: Boolean, canceled: Boolean): VrCommand {
+            val waiting = if (game) VrCommand.Consumed else VrCommand.PassThrough
+            if (action == VrKeys.ACTION_UP) {
+                if (key !in keys) return waiting
+                // An UP may beat a delayed main-looper callback on a busy device.
+                val due = if (canceled) null else poll(now)
+                val shortChord = game && !fired && key in VrKeys.MENU_LONG_PRESS_COMBO &&
+                    VrKeys.MENU_LONG_PRESS_COMBO.all { it in keys }
+                keys.remove(key)
+                if (shortChord) {
+                    // Own the other button until its release, including when Android cancels
+                    // this press. Never replay START or SELECT on its own after a chord.
+                    fired = true
+                    disarm()
+                    return if (canceled) VrCommand.Consumed else VrCommand.GameGuideTap
+                }
+                if (!settingsHeld()) disarm()
+                return due ?: when {
+                    !game -> VrCommand.PassThrough
+                    fired || canceled -> VrCommand.Consumed
+                    else -> VrCommand.GameTap
+                }
+            }
+            if (action != VrKeys.ACTION_DOWN || fired) return waiting
+            if (!keys.add(key)) return poll(now) ?: waiting
+            val next = when {
+                settingsHeld() -> VrCommand.ToggleMenu
+                game && key == VrKeys.BUTTON_START -> VrCommand.OpenStreamControls
+                else -> null
+            }
+            if (next != null && next != pending) {
+                pending = next
+                deadline = now + VrKeys.MENU_LONG_PRESS_MS
+            }
+            return waiting
+        }
+
+        private fun settingsHeld() = VrKeys.BUTTON_MODE in keys ||
+            VrKeys.MENU_LONG_PRESS_COMBO.all { it in keys }
+
+        private fun disarm() {
+            pending = null
+            deadline = Long.MAX_VALUE
+        }
+
+        fun poll(now: Long): VrCommand? {
+            val command = pending ?: return null
+            if (now < deadline) return null
+            fired = true
+            disarm()
+            return command
+        }
     }
 
     /** True only while BOTH triggers are physically held. Independent of the L1+R1 VR combo. */

@@ -124,6 +124,7 @@ object VrSession {
     /** Activity-owned input state (held keys, repeat timers, remote buttons). */
     internal var onInputOwnerChanged: (() -> Unit)? = null
     internal var openStreamControls: (() -> Boolean)? = null
+    internal var sendGameKey: ((KeyEvent) -> Boolean)? = null
     internal var keyboardKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
     internal var layoutKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
 
@@ -230,23 +231,31 @@ object VrSession {
     }
 
     /** Handle shortcuts before the Activity chooses between visible Compose UI and game input. */
-    fun onKeyEvent(event: KeyEvent, controllerBack: Boolean = false): Boolean {
+    fun onKeyEvent(event: KeyEvent, shortcutKey: Int = event.keyCode): Boolean {
         val key = event.keyCode
         val action = event.action
         val active = _enabled.value
+        val game = active && !_menuOpen.value && _content.value == VrContent.GAME
         if (!active && !isGamepadSource(event.source) && !buttons.isDraining) return false
-        if (buttons.consume(event.deviceId, key, action, event.repeatCount, track = active ||
-                key == VrKeys.BUTTON_L1 || key == VrKeys.BUTTON_R1)) return true
+        if (buttons.consume(
+                event.deviceId, key, action, event.repeatCount,
+                track = active || key == VrKeys.BUTTON_L1 || key == VrKeys.BUTTON_R1,
+                localUi = active && !game && !_menuOpen.value, canceled = event.isCanceled,
+            )
+        ) return true
         if (!active && !isGamepadSource(event.source)) return false
-        if (active && key == VrKeys.BACK && (!controllerBack || _menuOpen.value)) {
+        if (active && key == VrKeys.BACK && (shortcutKey == VrKeys.BACK || _menuOpen.value)) {
             if (action == VrKeys.ACTION_UP && !event.isCanceled) {
                 if (_menuOpen.value) setMenuOpen(false) else setEnabled(false)
             }
             return true
         }
-        val command = router.onKey(key, action, isGamepad = true, event.eventTime)
+        val command = router.onKey(
+            shortcutKey, action, isGamepad = true, timeMs = event.eventTime,
+            gameActive = game, deviceId = event.deviceId, canceled = event.isCanceled,
+        )
         val wasOpen = _menuOpen.value
-        val consumed = handle(command)
+        val consumed = handle(command, event)
         scheduleKeyHold()
         return consumed || wasOpen
     }
@@ -309,9 +318,26 @@ object VrSession {
         }
     }
 
-    private fun handle(command: VrCommand): Boolean = when (command) {
+    private fun handle(command: VrCommand, event: KeyEvent? = null): Boolean = when (command) {
         VrCommand.PassThrough -> false
         VrCommand.Consumed -> true
+        VrCommand.GameTap, VrCommand.GameGuideTap -> {
+            if (event != null) sendGameKey?.let { send ->
+                // Use the controller's original source and device slot. A Guide tap avoids
+                // ever emitting an isolated START before the second key of the chord.
+                val up = if (command == VrCommand.GameGuideTap) KeyEvent(
+                    event.downTime, event.eventTime, KeyEvent.ACTION_UP, VrKeys.BUTTON_MODE,
+                    0, event.metaState, event.deviceId, 0, event.flags, event.source,
+                ) else event
+                send(KeyEvent.changeAction(up, KeyEvent.ACTION_DOWN))
+                send(up)
+            }
+            true
+        }
+        VrCommand.OpenStreamControls -> {
+            showStreamControls()
+            true
+        }
         VrCommand.ToggleVrMode -> {
             // L1+R1 is ENTRY-ONLY (user request). Exiting must be explicit: the phone's system
             // BACK key, or the "退出 VR" ACTION row in the settings panel. A slipped shoulder
@@ -356,16 +382,19 @@ object VrSession {
         }
     }
 
+    private fun showStreamControls() {
+        if (_content.value != VrContent.GAME || openStreamControls?.invoke() != true) return
+        // Claim input now. Compose republishes the panel state on the next frame, after
+        // another Android repeat or release may already have arrived.
+        setStreamContent(ready = true, overlayOpen = true)
+        if (_menuOpen.value) setMenuOpen(false)
+    }
+
     private fun confirmSelected() {
         val id = VrMenuModel.items[_selectedIndex.value].id
         when (id) {
             // These two have host side effects; the rest are pure settings changes.
-            VrMenuItemId.STREAM_CONTROLS -> {
-                if (_content.value == VrContent.GAME && openStreamControls?.invoke() == true) {
-                    setMenuOpen(false)
-                }
-                return
-            }
+            VrMenuItemId.STREAM_CONTROLS -> showStreamControls()
             VrMenuItemId.SCAN_QR -> { onScanQr?.invoke(); return }
             VrMenuItemId.EXIT_VR -> { setEnabled(false); return }
             else -> {

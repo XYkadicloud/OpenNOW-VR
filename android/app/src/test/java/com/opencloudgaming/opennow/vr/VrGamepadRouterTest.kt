@@ -1,6 +1,9 @@
 package com.opencloudgaming.opennow.vr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Pure JVM tests: VrGamepadRouter deliberately avoids all android.view.* classes. */
@@ -11,6 +14,123 @@ class VrGamepadRouterTest {
 
     private fun release(r: VrGamepadRouter, key: Int, timeMs: Long = 0L): VrCommand =
         r.onKey(key, VrKeys.ACTION_UP, isGamepad = true, timeMs = timeMs)
+
+    private fun VrGamepadRouter.gameKey(
+        key: Int, time: Long, up: Boolean = false, id: Int = 1, canceled: Boolean = false,
+    ) = onKey(
+        key, if (up) VrKeys.ACTION_UP else VrKeys.ACTION_DOWN, isGamepad = true, timeMs = time,
+        gameActive = true, deviceId = id, canceled = canceled,
+    )
+
+    @Test fun soloStartOpensStreamControlsOnceWithoutRepeatOrCloudInput() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_START, 100L))
+        assertEquals(600L, router.nextHoldMs())
+        assertEquals(VrCommand.PassThrough, router.pollHolds(599L))
+        assertEquals(VrCommand.OpenStreamControls, router.pollHolds(600L))
+        assertNull(router.nextHoldMs())
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_START, 630L))
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_START, 640L, up = true))
+    }
+
+    @Test fun shortGamePressProducesOneTapOnReleaseButNeverForCanceledOrOrphanUps() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        for (key in listOf(VrKeys.BUTTON_START, VrKeys.BUTTON_SELECT, VrKeys.BUTTON_MODE)) {
+            assertEquals(VrCommand.Consumed, router.gameKey(key, 0L))
+            assertEquals(VrCommand.Consumed, router.gameKey(key, 230L))
+            assertEquals(VrCommand.GameTap, router.gameKey(key, 499L, up = true))
+            assertNull(router.nextHoldMs())
+            assertEquals(VrCommand.Consumed, router.gameKey(key, 550L, up = true))
+            router.gameKey(key, 600L)
+            assertEquals(VrCommand.Consumed, router.gameKey(key, 1200L, up = true, canceled = true))
+            assertNull(router.nextHoldMs())
+        }
+        assertEquals(VrCommand.PassThrough, router.gameKey(VrKeys.BUTTON_A, 1300L))
+        assertEquals(VrCommand.PassThrough, router.gameKey(VrKeys.BUTTON_A, 1330L, up = true))
+    }
+
+    @Test fun delayedCallbackStillRecognizesLongPressOnReleaseAndOwnerChangeCancels() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        router.gameKey(VrKeys.BUTTON_START, 100L)
+        assertEquals(VrCommand.OpenStreamControls, router.gameKey(VrKeys.BUTTON_START, 600L, up = true))
+        assertNull(router.nextHoldMs())
+        router.gameKey(VrKeys.BUTTON_START, 800L)
+        router.reset()
+        assertEquals(VrCommand.PassThrough, router.pollHolds(1400L))
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_START, 1420L, up = true))
+    }
+
+    @Test fun settingsChordWinsOverSoloStartInEitherOrderAndModeStillOpensSettings() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        for (first in listOf(VrKeys.BUTTON_START, VrKeys.BUTTON_SELECT)) {
+            val second = if (first == VrKeys.BUTTON_START) VrKeys.BUTTON_SELECT else VrKeys.BUTTON_START
+            assertEquals(VrCommand.Consumed, router.gameKey(first, 100L))
+            assertEquals(VrCommand.Consumed, router.gameKey(second, 480L))
+            assertEquals(980L, router.nextHoldMs())
+            assertEquals(VrCommand.PassThrough, router.pollHolds(600L))
+            assertEquals(VrCommand.ToggleMenu, router.pollHolds(980L))
+            assertEquals(VrCommand.Consumed, router.gameKey(first, 1000L, up = true))
+            assertEquals(VrCommand.Consumed, router.gameKey(second, 1010L, up = true))
+        }
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_MODE, 1200L))
+        assertEquals(VrCommand.ToggleMenu, router.gameKey(VrKeys.BUTTON_MODE, 1700L))
+    }
+
+    @Test fun differentGamepadsCannotFormASettingsChord() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        router.gameKey(VrKeys.BUTTON_START, 100L, id = 1)
+        router.gameKey(VrKeys.BUTTON_SELECT, 200L, id = 2)
+        assertEquals(VrCommand.OpenStreamControls, router.pollHolds(600L))
+    }
+
+    @Test fun shortChordSendsOneGuideTapAndNeverFallsBackToSoloStart() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        for (first in VrKeys.MENU_LONG_PRESS_COMBO) {
+            val second = VrKeys.MENU_LONG_PRESS_COMBO.single { it != first }
+            for (released in VrKeys.MENU_LONG_PRESS_COMBO) {
+                val held = VrKeys.MENU_LONG_PRESS_COMBO.single { it != released }
+                router.gameKey(first, 100L)
+                router.gameKey(second, 200L)
+                assertEquals(VrCommand.GameGuideTap, router.gameKey(released, 300L, up = true))
+                assertNull(router.nextHoldMs())
+                assertEquals(VrCommand.Consumed, router.gameKey(held, 990L))
+                assertEquals(VrCommand.Consumed, router.gameKey(held, 1000L, up = true))
+            }
+        }
+    }
+
+    @Test fun canceledChordDoesNotSendGuideOrReplayEitherButton() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        router.gameKey(VrKeys.BUTTON_START, 100L)
+        router.gameKey(VrKeys.BUTTON_SELECT, 200L)
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_SELECT, 300L, up = true, canceled = true))
+        assertNull(router.nextHoldMs())
+        assertEquals(VrCommand.Consumed, router.gameKey(VrKeys.BUTTON_START, 1000L, up = true))
+    }
+
+    @Test fun bothShouldersAndOtherButtonsReachTheActiveGame() {
+        val router = VrGamepadRouter().apply { vrEnabled = true }
+        val keys = listOf(VrKeys.BUTTON_L1, VrKeys.BUTTON_R1, VrKeys.BUTTON_A)
+        for (key in keys) assertEquals(VrCommand.PassThrough, router.gameKey(key, 100L))
+        for (key in keys) assertEquals(VrCommand.PassThrough, router.gameKey(key, 200L, up = true))
+    }
+
+    @Test fun localConfirmNeedsAFreshPressAndReleaseOnTheSameScreen() {
+        val buttons = VrButtonOwnership()
+        for (key in listOf(VrKeys.BUTTON_A, VrKeys.DPAD_CENTER)) {
+            fun consume(action: Int, repeat: Int = 0, canceled: Boolean = false) =
+                buttons.consume(3, key, action, repeat, localUi = true, canceled = canceled)
+            assertTrue(consume(VrKeys.ACTION_UP))
+            assertFalse(consume(VrKeys.ACTION_DOWN))
+            assertTrue(consume(VrKeys.ACTION_DOWN, repeat = 1))
+            buttons.changeOwner()
+            assertTrue(consume(VrKeys.ACTION_UP))
+            assertFalse(consume(VrKeys.ACTION_DOWN))
+            assertTrue(consume(VrKeys.ACTION_UP, canceled = true))
+            assertFalse(consume(VrKeys.ACTION_DOWN))
+            assertFalse(consume(VrKeys.ACTION_UP))
+        }
+    }
 
     @Test
     fun nonGamepadEventsAlwaysPassThrough() {

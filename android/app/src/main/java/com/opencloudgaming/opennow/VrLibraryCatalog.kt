@@ -37,13 +37,22 @@ internal fun vrShelfGames(state: OpenNowUiState, shelf: VrShelf, personalSearch:
     return if (terms.isEmpty()) games else games.filter { gameMatchesSearch(it, terms) }
 }
 
-/** A fixed two-row viewport keeps the dock within one downward move from the bottom row. */
-internal class VrShelfPage(count: Int, val columns: Int, requested: Int) {
-    val capacity = columns * 2
+/** Keep the focused game in view when the scene changes size or a shelf shrinks. */
+internal class VrShelfPage(count: Int, val columns: Int, requested: Int, val rows: Int = 2) {
+    val capacity = columns * rows
     val pageCount = ((count + capacity - 1) / capacity).coerceAtLeast(1)
     val index = requested.coerceIn(0, pageCount - 1)
     val start = index * capacity
     val size = (count - start).coerceAtMost(capacity)
 
     fun focusSlot(requestedSlot: Int) = requestedSlot.coerceIn(0, (size - 1).coerceAtLeast(0))
+
+    companion object {
+        fun forGrid(count: Int, widthDp: Int, heightDp: Int, focusedIndex: Int): VrShelfPage {
+            val columns = if (widthDp >= 840) 4 else 3
+            val rows = if (heightDp >= 250) 2 else 1
+            val visibleIndex = focusedIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+            return VrShelfPage(count, columns, visibleIndex / (columns * rows), rows)
+        }
+    }
 }

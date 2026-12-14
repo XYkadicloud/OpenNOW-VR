@@ -32,6 +32,7 @@ internal fun VrLibraryDetails(
     fullHub: @Composable () -> Unit,
 ) {
     var expanded by remember(game.id) { mutableStateOf(false) }
+    LaunchedEffect(game.id, expanded) { resetVrPageInput() }
     BackHandler(enabled = expanded) { expanded = false }
     SpaceUiTheme(physicalControllerConnected = true) {
         if (expanded) {
@@ -47,12 +48,13 @@ internal fun VrLibraryDetails(
         val play = remember { FocusRequester() }
         LaunchedEffect(game.id) { requestFocusWithRetry(play, initialDelayMs = 0) }
         BoxWithConstraints(Modifier.fillMaxSize().lockedFocusGroup().testTag("vr-game-details")) {
-            val compact = maxHeight < 350.dp || maxWidth < 708.dp
+            val compact = maxHeight < 360.dp || maxWidth < 708.dp
+            val short = maxHeight < 300.dp
             SpaceSceneBackdrop(gameTvBannerImageUrl(LocalContext.current, game))
             Column(
-                Modifier.fillMaxSize().background(SpaceInk.copy(.45f))
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxSize().background(SpaceInk.copy(.56f))
+                    .padding(horizontal = 22.dp, vertical = if (short) 6.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     SpaceBackButton(onClick = viewModel::clearSelectedGame)
@@ -69,7 +71,7 @@ internal fun VrLibraryDetails(
                             .aspectRatio(628f / 888f).clip(RoundedCornerShape(14.dp)),
                         fallbackUrl = game.tvBannerUrl ?: game.screenshotUrl,
                     )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp)) {
                         // The full maintenance notice is shown by the shared launch gate. A single
                         // status line here keeps actions reachable with long titles on short screens.
                         val subtitle = when (game.availability(defaultVariant)) {
@@ -78,21 +80,21 @@ internal fun VrLibraryDetails(
                             GameAvailability.Available -> (listOfNotNull(game.publisherName) + game.genres.take(2))
                                 .filter { it.isNotBlank() }.joinToString("  ·  ")
                         }
-                        if (subtitle.isNotBlank()) Text(subtitle, color = VrAccent, fontSize = 14.sp,
+                        if (subtitle.isNotBlank()) Text(subtitle, color = VrAccent, fontSize = 18.sp, lineHeight = 22.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(game.title, color = SpaceWhite, fontSize = if (compact) 26.sp else 32.sp,
-                            lineHeight = if (compact) 30.sp else 36.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Box(Modifier.weight(1f, fill = false)) {
+                        Text(game.title, color = SpaceWhite, fontSize = if (compact) 30.sp else 36.sp,
+                            lineHeight = if (compact) 35.sp else 41.sp, fontWeight = FontWeight.Bold,
+                            maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
+                        if (!short) Box(Modifier.weight(1f, fill = false)) {
                             gameDescriptionForDetails(game)?.let {
-                                Text(it, color = SpaceWhite.copy(.8f), fontSize = 15.sp, lineHeight = 21.sp,
-                                    maxLines = if (compact) 2 else 4, overflow = TextOverflow.Ellipsis)
+                                Text(it, color = SpaceWhite.copy(.92f), fontSize = 18.sp, lineHeight = 24.sp,
+                                    maxLines = if (compact) 2 else 3, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VrControl(
                                 stringResource(if (game.requiresMembershipUpgrade()) R.string.catalog_upgrade_to_play else R.string.action_play),
-                                Icons.Outlined.PlayArrow, Modifier.focusRequester(play).weight(1f),
+                                Icons.Outlined.PlayArrow, Modifier.focusRequester(play).weight(1.25f),
                                 selected = true,
                             ) { launch(GameDetailsLaunchAction.Play) }
                             VrControl(
@@ -102,10 +104,11 @@ internal fun VrLibraryDetails(
                             ) { viewModel.updateFavorites(game.id) }
                             if (launchableGameVariants(game.variants).size > 1) {
                                 VrControl(stringResource(R.string.store_selector_choose_launcher), Icons.Outlined.Storefront,
-                                    Modifier.weight(1.2f), surface = true) { launch(GameDetailsLaunchAction.ChooseStore) }
+                                    Modifier.weight(1.45f), surface = true) { launch(GameDetailsLaunchAction.ChooseStore) }
                             }
                             VrControl(stringResource(R.string.common_details), Icons.Outlined.Info,
-                                Modifier.weight(1f), surface = true) { expanded = true }
+                                if (compact) Modifier else Modifier.weight(1f),
+                                iconOnly = compact, surface = true) { expanded = true }
                         }
                     }
                 }

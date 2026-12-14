@@ -14,6 +14,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -42,6 +44,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -99,6 +102,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
 import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.vrControlsBounds
+import com.opencloudgaming.opennow.vr.vrStatsBounds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -137,10 +142,15 @@ internal fun StreamScreen(
         initialVideoFrameRendered = true
     }
     var controlsOpen by remember { mutableStateOf(false) }
+    val inVr by VrSession.enabled.collectAsStateWithLifecycle()
+    var vrFullControls by remember(inVr, controlsOpen, session?.sessionId) { mutableStateOf(false) }
     var exitConfirmOpen by remember { mutableStateOf(false) }
     var keyboardOpen by remember { mutableStateOf(false) }
-    var keyboardValue by remember(session?.sessionId) { mutableStateOf(TextFieldValue()) }
-    var keyboardSyncedText by remember(session?.sessionId) { mutableStateOf<String?>(null) }
+    // Never reuse a masked VR draft in the plain-text phone bar. Discarding this local snapshot
+    // must not send an edit, backspace or Enter to the remote field.
+    val vrInputActive = inVr && keyboardOpen
+    var keyboardValue by remember(session?.sessionId, vrInputActive) { mutableStateOf(TextFieldValue()) }
+    var keyboardSyncedText by remember(session?.sessionId, vrInputActive) { mutableStateOf<String?>(null) }
     var audioMuted by remember { mutableStateOf(false) }
     var touchLayoutEditing by remember(gameLayoutKey, activeTouchLayout?.id) { mutableStateOf(false) }
     var statusBarDragging by remember(session?.sessionId) { mutableStateOf(false) }
@@ -333,14 +343,16 @@ internal fun StreamScreen(
             openControls("remote-command")
         }
     }
-    LaunchedEffect(state.remoteStatsToggleRequestToken) {
-        if (state.remoteStatsToggleRequestToken > 0 && streamReady) {
-            statsVisible = !statsVisible
-            if (!statsVisible) {
-                statusBarDragging = false
-                statusDrag = Offset.Zero
-            }
+    fun toggleStats(persist: Boolean) {
+        statsVisible = !statsVisible
+        if (!statsVisible) {
+            statusBarDragging = false
+            statusDrag = Offset.Zero
         }
+        if (persist) viewModel.updateSettings(state.settings.copy(showStatsOnLaunch = statsVisible))
+    }
+    LaunchedEffect(state.remoteStatsToggleRequestToken) {
+        if (state.remoteStatsToggleRequestToken > 0 && streamReady) toggleStats(persist = false)
     }
     val streamOverlayOpen = controlsOpen || exitConfirmOpen || keyboardOpen || streamGuideOpen ||
         physicalControllerPromptOpen || inputModePromptOpen != null || touchLayoutEditing || statusBarDragging
@@ -387,6 +399,9 @@ internal fun StreamScreen(
     BackHandler(enabled = streamReady) {
         NativeInputDiagnostics.addRetained("stream.controls.back", "stream controls back origin=android-back-dispatcher")
         handleStreamBack()
+    }
+    BackHandler(enabled = streamReady && inVr && controlsOpen && vrFullControls) {
+        vrFullControls = false
     }
     val client = remember {
         NativeStreamClient(
@@ -613,8 +628,9 @@ internal fun StreamScreen(
         NativeStreamInputRouter.setTouchControllerVisible(touchControlsVisible)
     }
 
-    LaunchedEffect(streamReady, state.settings.androidStreamGuideDismissed, session?.sessionId) {
-        val shouldOpenGuide = streamReady && !state.settings.androidStreamGuideDismissed
+    LaunchedEffect(streamReady, state.settings.androidStreamGuideDismissed, session?.sessionId, inVr) {
+        // The touch guide refers to the phone panel's Done button. Defer it until 2D is visible.
+        val shouldOpenGuide = streamReady && !inVr && !state.settings.androidStreamGuideDismissed
         streamGuideOpen = shouldOpenGuide
         if (shouldOpenGuide) {
             streamGuideStep = StreamGuideStep.OpenControls
@@ -970,7 +986,7 @@ internal fun StreamScreen(
                 statsVisible && statusMaxX > 0f &&
                 statusX in (statusMaxX * 0.25f)..(statusMaxX * 0.75f) && statusY < 48f
             ) 48 else 8
-            if (statsVisible) {
+            if (statsVisible && (!inVr || !streamOverlayOpen || statusBarDragging)) {
                 StreamStatsPill(
                     streamStats = streamStats,
                     streamSettings = requestedStreamSettings,
@@ -981,14 +997,15 @@ internal fun StreamScreen(
                     sessionNowMs = timerNowMs,
                     backgroundAlpha = state.settings.streamStatsBackgroundAlpha(),
                     serverLocation = session.reportedServerZone(),
-                    keyboardButtonEnabled = !state.settings.hideStreamButtons,
+                    keyboardButtonEnabled = !inVr && !state.settings.hideStreamButtons,
                     onKeyboardOpen = openStreamKeyboard,
                     touchControlsHidden = touchControlsHidden,
-                    onTouchControlsToggle = if (touchControlsShortcutAvailable) {
+                    onTouchControlsToggle = if (!inVr && touchControlsShortcutAvailable) {
                         { touchControlsHidden = !touchControlsHidden }
                     } else null,
                     touchControlsToggleEnabled = !streamOverlayOpen,
                     modifier = streamStatusBarPlacement(statusX, statusY)
+                        .then(if (inVr && !streamOverlayOpen) Modifier.vrStatsBounds() else Modifier)
                         .then(if (touchControlsShortcutAvailable && !streamOverlayOpen) Modifier.zIndex(1f) else Modifier)
                         .onSizeChanged { statusPillSize = it }
                         .then(if (statusBarDragging) Modifier.pointerInput(
@@ -1036,7 +1053,7 @@ internal fun StreamScreen(
             MobileGyroscopeAim(
                 client = client,
                 settings = touchSettings,
-                active = streamReady && touchControlsVisible && !streamOverlayOpen && !keyboardModeEnabled,
+                active = !inVr && streamReady && touchControlsVisible && !streamOverlayOpen && !keyboardModeEnabled,
             )
             networkNotice?.let { notice ->
                 StreamNetworkQualityNotice(
@@ -1046,12 +1063,11 @@ internal fun StreamScreen(
                         .padding(top = (topNoticePadding + if (recordingPhase == StreamRecorderPhase.Recording) 42 else 0).dp),
                 )
             }
-            val vrControllerEditing by VrSession.enabled.collectAsStateWithLifecycle()
             if (touchControlsVisible) {
                 StreamTouchLayoutOverlay(
                     client = client,
                     mouseOutput = remember(client) { NativeTouchMouseOutput(client) },
-                    inputEnabled = streamReady && !streamOverlayOpen,
+                    inputEnabled = !inVr && streamReady && !streamOverlayOpen,
                     inputResetKey = streamState,
                     touch = touchSettings.copy(
                         enabled = true,
@@ -1066,7 +1082,7 @@ internal fun StreamScreen(
                     onButtonTone = { openNowHaptics?.play(HapticCue.Activate) },
                     layoutEditing = touchLayoutEditing,
                     controlsHidden = touchControlsHidden,
-                    onVrEditorDone = if (vrControllerEditing) ({
+                    onVrEditorDone = if (inVr) ({
                         playButtonTone()
                         touchLayoutEditing = false
                     }) else null,
@@ -1084,7 +1100,7 @@ internal fun StreamScreen(
                     status = initialStreamConnectionStatus(streamState),
                 )
             }
-            if (touchLayoutEditing && (!vrControllerEditing || !touchControlsVisible)) {
+            if (touchLayoutEditing && (!inVr || !touchControlsVisible)) {
                 TouchLayoutEditorPanel(
                     onDone = {
                         playButtonTone()
@@ -1174,17 +1190,32 @@ internal fun StreamScreen(
                     },
                 )
             }
+            val panelTitle = game?.title ?: stringResource(R.string.settings_section_stream)
+            if (controlsOpen && inVr && !vrFullControls) {
+                VrStreamControls(
+                    gameTitle = panelTitle,
+                    stats = streamStats,
+                    statsVisible = statsVisible,
+                    onKeyboard = openStreamKeyboard,
+                    onStatsToggle = { toggleStats(persist = true) },
+                    onFullControls = { vrFullControls = true },
+                    onResume = { controlsOpen = false },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
             // Keep the decoded frame untouched when the Quick Menu is open. A full-screen
             // translucent wash over SurfaceViewRenderer looked like a stuck grey compositor
             // layer on physical devices; the panel has its own opaque fill and border.
             AnimatedVisibility(
-                visible = controlsOpen,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { it / 4 }) + scaleIn(initialScale = 0.96f),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 4 }) + scaleOut(targetScale = 0.96f),
+                visible = controlsOpen && (!inVr || vrFullControls),
+                enter = if (inVr) EnterTransition.None else
+                    fadeIn() + slideInVertically(initialOffsetY = { it / 4 }) + scaleIn(initialScale = 0.96f),
+                exit = if (inVr) ExitTransition.None else
+                    fadeOut() + slideOutVertically(targetOffsetY = { it / 4 }) + scaleOut(targetScale = 0.96f),
                 modifier = Modifier.align(Alignment.BottomEnd),
             ) {
                 StreamControlsPanel(
-                    gameTitle = game?.title ?: stringResource(R.string.settings_section_stream),
+                    gameTitle = panelTitle,
                     status = (state.queuePosition?.let { "Queue $it" } ?: streamState).takeUnless(::shouldHideStreamStatusText),
                     settings = state.settings,
                     tvProfile = tvProfile,
@@ -1247,14 +1278,7 @@ internal fun StreamScreen(
                             client.setMicrophoneEnabled(microphoneEnabled)
                         }
                     },
-                    onStatsToggle = {
-                        statsVisible = !statsVisible
-                        if (!statsVisible) {
-                            statusBarDragging = false
-                            statusDrag = Offset.Zero
-                        }
-                        viewModel.updateSettings(state.settings.copy(showStatsOnLaunch = statsVisible))
-                    },
+                    onStatsToggle = { toggleStats(persist = true) },
                     onStatusBarDraggingToggle = {
                         statusBarDragging = !statusBarDragging
                         statusDrag = Offset.Zero
@@ -1527,6 +1551,8 @@ internal fun StreamScreen(
                         .imePadding(),
                 ) {
                     StreamKeyboardBar(
+                        inVr = inVr,
+                        modifier = if (inVr) Modifier.widthIn(max = 620.dp).vrControlsBounds() else Modifier,
                         value = keyboardValue,
                         clearConfirmationEnabled = !state.settings.streamKeyboardClearConfirmationDisabled,
                         onValueChange = { next ->
@@ -1561,6 +1587,7 @@ internal fun StreamScreen(
             if (exitConfirmOpen) {
                 AnimatedLaunchOverlay(Modifier.align(Alignment.Center)) {
                     StreamExitConfirmation(
+                        modifier = if (inVr) Modifier.widthIn(max = 480.dp).vrControlsBounds() else Modifier,
                         gameTitle = game?.title ?: "this game",
                         onKeepPlaying = { exitConfirmOpen = false },
                         onExit = {

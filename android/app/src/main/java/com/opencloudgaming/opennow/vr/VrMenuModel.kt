@@ -84,13 +84,13 @@ object VrMenuModel {
         // 画面 (0..9)
         VrMenuItem(VrMenuItemId.SCREEN_SCALE, "串流窗口大小", VrMenuItemKind.RANGE,
             VrRanges.SCREEN_SCALE_MIN, VrRanges.SCREEN_SCALE_MAX, VrRanges.SCREEN_SCALE_STEP),
-        VrMenuItem(VrMenuItemId.SCREEN_DISTANCE, "幕布距离 (m)", VrMenuItemKind.RANGE,
+        VrMenuItem(VrMenuItemId.SCREEN_DISTANCE, "幕布距离", VrMenuItemKind.RANGE,
             VrRanges.DISTANCE_MIN, VrRanges.DISTANCE_MAX, VrRanges.DISTANCE_STEP),
         VrMenuItem(VrMenuItemId.BRIGHTNESS, "画面亮度", VrMenuItemKind.RANGE,
             VrRanges.BRIGHTNESS_MIN, VrRanges.BRIGHTNESS_MAX, VrRanges.BRIGHTNESS_STEP),
         VrMenuItem(VrMenuItemId.CURVATURE, "幕布曲率", VrMenuItemKind.RANGE,
             VrRanges.CURVATURE_MIN, VrRanges.CURVATURE_MAX, VrRanges.CURVATURE_STEP),
-        VrMenuItem(VrMenuItemId.VERTICAL_OFFSET, "画面高低 (m)", VrMenuItemKind.RANGE,
+        VrMenuItem(VrMenuItemId.VERTICAL_OFFSET, "画面高低", VrMenuItemKind.RANGE,
             VrRanges.VERTICAL_OFFSET_MIN, VrRanges.VERTICAL_OFFSET_MAX, VrRanges.VERTICAL_OFFSET_STEP),
         VrMenuItem(VrMenuItemId.IPD_SCALE, "瞳距 / IPD", VrMenuItemKind.RANGE,
             VrRanges.IPD_SCALE_MIN, VrRanges.IPD_SCALE_MAX, VrRanges.IPD_SCALE_STEP),
@@ -109,7 +109,7 @@ object VrMenuModel {
         // 操作 (15..17)
         VrMenuItem(VrMenuItemId.GAMEPAD_DEAD_ZONE, "手柄死区", VrMenuItemKind.RANGE,
             VrRanges.DEAD_ZONE_MIN, VrRanges.DEAD_ZONE_MAX, VrRanges.DEAD_ZONE_STEP),
-        VrMenuItem(VrMenuItemId.MENU_REPEAT, "摇杆重复 (ms)", VrMenuItemKind.RANGE,
+        VrMenuItem(VrMenuItemId.MENU_REPEAT, "摇杆重复间隔", VrMenuItemKind.RANGE,
             VrRanges.REPEAT_MIN_MS.toFloat(), VrRanges.REPEAT_MAX_MS.toFloat(), VrRanges.REPEAT_STEP_MS.toFloat()),
         VrMenuItem(VrMenuItemId.SHOW_STATUS, "显示状态", VrMenuItemKind.TOGGLE),
         // 环境 (18..30)
@@ -135,7 +135,7 @@ object VrMenuModel {
         VrMenuItem(VrMenuItemId.PASSTHROUGH_FPS, "透视帧率", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_ROTATION, "透视画面旋转", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_MIRROR, "透视左右镜像", VrMenuItemKind.TOGGLE),
-        VrMenuItem(VrMenuItemId.PASSTHROUGH_HEAD_LOCKED, "透视钉在眼前", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.PASSTHROUGH_HEAD_LOCKED, "透视窗口位置", VrMenuItemKind.TOGGLE),
         // 快捷 (31..34)
         VrMenuItem(VrMenuItemId.STREAM_CONTROLS, "串流控制", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.SCAN_QR, "纸盒扫码校准", VrMenuItemKind.ACTION),
@@ -171,13 +171,8 @@ object VrMenuModel {
     fun clampToPage(index: Int, page: VrMenuPage): Int =
         index.coerceIn(firstIndexOf(page), lastIndexOf(page))
 
-    /**
-     * Rows the fixed-size menu bitmap can show at once. The panel is 768x432 px; rows start at
-     * y=154 with a 27 px pitch, so 10 rows end at y=424 and stay inside the bitmap. The menu
-     * SCROLLS instead of growing, therefore adding settings in the future can never push rows off
-     * the bottom of the panel again (the 2026-11-09 "设置选项超出了整个设置页面" report).
-     */
-    const val VISIBLE_ROWS = 10
+    /** Five full-size rows between the title and controller hints on the 768 × 432 panel. */
+    const val VISIBLE_ROWS = 5
 
     /**
      * Pure, STATELESS scroll window for the active page, expressed as ROW indices relative to
@@ -255,9 +250,9 @@ object VrMenuModel {
         VrMenuItemId.VERTICAL_OFFSET -> String.format(Locale.US, "%+.1f m", settings.screenVerticalOffset)
         VrMenuItemId.IPD_SCALE -> String.format(Locale.US, "%.2f x", settings.ipdScale)
         VrMenuItemId.SCREEN_FILL_MODE -> if (settings.screenFillMode == VrScreenFillMode.FILL) {
-            "单纯放大·上下填满"
+            "上下填满"
         } else {
-            "原版（可回退）"
+            "原始比例"
         }
         VrMenuItemId.ZOOM_SCALE -> String.format(Locale.US, "%.2f x", settings.zoomScale)
         VrMenuItemId.VIEWER_MODE -> if (settings.viewerMode == VrViewerMode.CARDBOARD) "纸盒立体" else "裸眼单屏"
@@ -282,23 +277,23 @@ object VrMenuModel {
         VrMenuItemId.PASSTHROUGH_ASPECT ->
             if (settings.passthroughAspect == VrPassthroughAspect.FOUR_THREE) "4:3（原生）" else "16:9"
         VrMenuItemId.PASSTHROUGH_MODE -> when (settings.passthroughMode) {
-            VrPassthroughMode.OVERLAY -> "叠加（游戏在上）"
-            VrPassthroughMode.CAMERA_MAIN -> "摄像头为主·游戏小窗"
+            VrPassthroughMode.OVERLAY -> "游戏在前"
+            VrPassthroughMode.CAMERA_MAIN -> "游戏小窗"
             VrPassthroughMode.SIDE_BY_SIDE -> "双窗口并排"
         }
         VrMenuItemId.PASSTHROUGH_RESOLUTION -> when (settings.passthroughResolution) {
             VrPassthroughResolution.P360 -> "360P"
-            VrPassthroughResolution.P480 -> "480P（默认）"
+            VrPassthroughResolution.P480 -> "480P"
             VrPassthroughResolution.P720 -> "720P"
             VrPassthroughResolution.P1080 -> "1080P"
         }
         VrMenuItemId.PASSTHROUGH_FPS -> when (settings.passthroughFrameRate) {
-            VrPassthroughFrameRate.FPS_15 -> "15 帧（省电）"
-            VrPassthroughFrameRate.FPS_30 -> "30 帧（默认）"
+            VrPassthroughFrameRate.FPS_15 -> "15 帧"
+            VrPassthroughFrameRate.FPS_30 -> "30 帧"
             VrPassthroughFrameRate.FPS_60 -> "60 帧"
         }
         VrMenuItemId.PASSTHROUGH_ROTATION -> when (settings.passthroughRotation) {
-            VrPassthroughRotation.AUTO -> "自动（传感器基准）"
+            VrPassthroughRotation.AUTO -> "自动"
             VrPassthroughRotation.R0 -> "0°"
             VrPassthroughRotation.R90 -> "90°"
             VrPassthroughRotation.R180 -> "180°"
@@ -306,7 +301,7 @@ object VrMenuModel {
         }
         VrMenuItemId.PASSTHROUGH_MIRROR -> if (settings.passthroughMirror) "开" else "关"
         VrMenuItemId.PASSTHROUGH_HEAD_LOCKED ->
-            if (settings.passthroughHeadLocked) "钉在眼前（旧行为）" else "跟随幕布（默认·不晕）"
+            if (settings.passthroughHeadLocked) "固定在眼前" else "跟随幕布"
         VrMenuItemId.RECENTER -> "按 A 执行"
         VrMenuItemId.STREAM_CONTROLS -> when (VrSession.content.value) {
             VrContent.GAME -> "按 A 打开"

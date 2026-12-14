@@ -4,7 +4,6 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -12,9 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -69,13 +67,13 @@ internal fun VrKeyboardHost(content: @Composable () -> Unit) {
     InterceptPlatformTextInput(interceptor) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val target = editor.takeIf { enabled }
-            val height = if (target != null) minOf(maxHeight * 0.43f, 180.dp) else 0.dp
+            val height = if (target != null) minOf(maxHeight * .45f, 218.dp) else 0.dp
             CompositionLocalProvider(LocalVrKeyboardInset provides height, content = content)
             if (target != null) {
                 VrKeyboardPanel(
                     target,
                     Modifier.align(Alignment.BottomCenter).zIndex(1000f)
-                        .widthIn(max = 620.dp).fillMaxWidth().height(height).vrKeyboardBounds(),
+                        .widthIn(max = 640.dp).fillMaxWidth().height(height).vrKeyboardBounds(),
                 )
             }
         }
@@ -156,33 +154,34 @@ private fun VrKeyboardPanel(target: VrEditor, modifier: Modifier) {
             }
         }
     }
-    Column(
-        modifier.background(Color(0xff0d1421), RoundedCornerShape(14.dp)).padding(5.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        BasicText(
-            "A 输入    B 收起    X 删除    Y 大小写    START 确认",
-            style = TextStyle(color = Color(0xffb8c9dd), fontSize = 12.sp),
-            maxLines = 1,
-        )
+    // This is a glyph atlas. The GL mesh clips each cell independently, so leave no
+    // inter-cell padding here. The void between keys shows the actual scene behind them.
+    val regular = remember { Brush.verticalGradient(listOf(Color(0xff354d65), Color(0xff192d42))) }
+    val action = remember { Brush.verticalGradient(listOf(Color(0xff215166), Color(0xff123443))) }
+    val active = remember { Brush.verticalGradient(listOf(Color(0xffb2f8ff), Color(0xff51dcfc))) }
+    Column(modifier) {
         layout.rows.forEachIndexed { y, row ->
-            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth().weight(1f)) {
                 row.forEachIndexed { x, label ->
                     val selected = y == layout.row && x == layout.column
-                    Box(
+                    BoxWithConstraints(
                         Modifier.weight(1f).fillMaxSize().background(
-                            if (selected) Color(0xff75e6ff) else Color(0xff21324b),
-                            RoundedCornerShape(5.dp),
+                            when {
+                                selected -> active
+                                y == layout.rows.lastIndex -> action
+                                else -> regular
+                            },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val size = minOf(24f, maxHeight.value * .62f, maxWidth.value * .42f)
                         BasicText(
                             label,
                             style = TextStyle(
                                 color = if (selected) Color(0xff03182b) else Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = size.sp,
+                                lineHeight = (size * 1.12f).sp,
                             ),
                             maxLines = 1,
                         )

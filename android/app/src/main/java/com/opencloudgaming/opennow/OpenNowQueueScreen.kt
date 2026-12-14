@@ -22,6 +22,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +48,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +72,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -88,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -105,11 +113,13 @@ import kotlin.math.sin
 
 @Composable
 internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
+    val vr by VrSession.enabled.collectAsStateWithLifecycle()
+    val canMinimize = canMinimizeStreamLaunch(
+        streamStatus = state.streamStatus,
+        sessionReady = state.streamSession?.isReadyForStream() == true,
+    )
     BackHandler(
-        enabled = canMinimizeStreamLaunch(
-            streamStatus = state.streamStatus,
-            sessionReady = state.streamSession?.isReadyForStream() == true,
-        ),
+        enabled = canMinimize,
         onBack = viewModel::minimizeStreamLaunch,
     )
     val session = state.streamSession
@@ -156,6 +166,27 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
             setupProgress.snapTo(0f)
         }
     }
+    val vrStatus: @Composable () -> Unit = {
+        key(session?.sessionId, game?.id) {
+            VrQueueStatus(
+                title = game?.title ?: stringResource(R.string.queue_starting_stream),
+                status = queueCopy, waitCopy = waitCopy, error = state.error, withAd = hasPlayableAd,
+                connectingProgress = setupProgressProvider.takeIf { isSettingUp },
+                canMinimize = canMinimize, onMinimize = viewModel::minimizeStreamLaunch,
+                onCancel = { viewModel.stopStream(StreamStopOrigin.QueueCancel) },
+            )
+        }
+    }
+    if (vr && !hasPlayableAd) {
+        Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+            SpaceSceneBackdrop(gameTvBannerImageUrl(LocalContext.current, game))
+            Box(Modifier.widthIn(max = 560.dp).fillMaxWidth(.9f)
+                .background(SpaceInk.copy(.88f), RoundedCornerShape(20.dp)).padding(16.dp)) {
+                vrStatus()
+            }
+        }
+        return
+    }
     if (state.settings.experimentalSpaceUi && !hasPlayableAd) {
         SpaceLaunchScreen(state, queueCopy,
             queuePosition = visibleQueuePosition.takeIf { launchStatus.kind == QueueLaunchStatusKind.QueuePosition },
@@ -178,12 +209,12 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
             .clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
-        if (state.settings.experimentalSpaceUi) Box(Modifier.fillMaxSize().background(SpaceInk))
+        if (vr || state.settings.experimentalSpaceUi) Box(Modifier.fillMaxSize().background(SpaceInk))
         else QueueAmbientBackdrop(
             accent = state.settings.uiAccent.color,
             queuePosition = visibleQueuePosition,
         )
-        val useLandscapeAdLayout = hasPlayableAd && maxWidth > maxHeight
+        val useLandscapeAdLayout = hasPlayableAd && (vr || maxWidth > maxHeight)
         val canScrollQueueStatus = maxHeight < 360.dp
 
         Box(
@@ -223,10 +254,11 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
                         error = state.error,
                         playbackKey = session?.sessionId.orEmpty(),
                         compact = useLandscapeAdLayout,
+                        vrStatus = vrStatus.takeIf { vr },
                         onMinimize = viewModel::minimizeStreamLaunch,
                         onCancel = { viewModel.stopStream(StreamStopOrigin.QueueCancel) },
                         modifier = Modifier
-                            .fillMaxWidth(if (useLandscapeAdLayout) 0.72f else 1f)
+                            .fillMaxWidth(if (useLandscapeAdLayout && !vr) 0.72f else 1f)
                             .widthIn(max = if (useLandscapeAdLayout) 900.dp else 620.dp),
                     )
                 } else {
@@ -244,6 +276,80 @@ internal fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMod
                         modifier = Modifier.fillMaxWidth().then(scroll),
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Keep the initial A press harmless, including when the session can no longer minimize. */
+@Composable
+internal fun VrQueueStatus(
+    title: String,
+    status: String,
+    waitCopy: String?,
+    error: String?,
+    withAd: Boolean,
+    connectingProgress: (() -> Float)?,
+    canMinimize: Boolean,
+    onMinimize: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val info = remember { FocusRequester() }
+    val firstAction = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var confirming by remember(canMinimize) { mutableStateOf(false) }
+    BackHandler(enabled = confirming) { confirming = false }
+    LaunchedEffect(confirming, canMinimize) {
+        resetVrPageInput()
+        requestFocusWithRetry(if (confirming) firstAction else info, initialDelayMs = 0)
+    }
+    Column(Modifier.fillMaxWidth().testTag("vr-queue"),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (withAd) Text(stringResource(R.string.queue_advertisement), color = SpaceMuted, fontSize = 16.sp)
+        Text(title, color = SpaceWhite, fontSize = if (withAd) 21.sp else 27.sp,
+            lineHeight = if (withAd) 25.sp else 32.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.fillMaxWidth().testTag("vr-queue-status")
+                .focusRequester(info).focusProperties { down = firstAction }
+                .onFocusChanged { focused = it.isFocused }.focusable()
+                .border(2.dp, if (focused) VrAccent else Color.Transparent, RoundedCornerShape(14.dp))
+                .padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(if (confirming) stringResource(R.string.stream_exit_title) else status,
+                fontSize = if (withAd) 22.sp else 30.sp, lineHeight = if (withAd) 26.sp else 36.sp,
+                color = if (confirming) Color(0xffffacac) else VrAccent, fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!confirming) {
+                (error ?: waitCopy)?.let {
+                    Text(it, color = if (error != null) Color(0xffffacac) else SpaceWhite,
+                        fontSize = 18.sp, lineHeight = 22.sp, maxLines = 2,
+                        textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                }
+                if (error == null) QueueProgressIndicator(connectingProgress, Modifier.fillMaxWidth(.9f))
+            }
+        }
+        // Replacing the row clears the previous press. Continuing is always the first choice.
+        key(confirming) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (confirming || canMinimize) {
+                    VrControl(
+                        stringResource(if (confirming) R.string.action_continue else R.string.action_minimize),
+                        if (confirming) Icons.Outlined.PlayArrow else Icons.Outlined.KeyboardArrowDown,
+                        Modifier.weight(1f).focusRequester(firstAction)
+                            .testTag(if (confirming) "vr-queue-continue" else "vr-queue-minimize"),
+                        surface = true,
+                    ) { if (confirming) confirming = false else onMinimize() }
+                }
+                VrControl(
+                    stringResource(if (confirming) R.string.stream_exit_confirm else R.string.action_cancel),
+                    Icons.Outlined.Close,
+                    Modifier.weight(1f).testTag(if (confirming) "vr-queue-exit" else "vr-queue-cancel")
+                        .then(if (!confirming && !canMinimize) Modifier.focusRequester(firstAction) else Modifier),
+                    surface = true,
+                ) { if (confirming) onCancel() else confirming = true }
             }
         }
     }
@@ -969,6 +1075,7 @@ private fun QueueAdPanel(
     error: String?,
     playbackKey: String,
     compact: Boolean,
+    vrStatus: (@Composable () -> Unit)?,
     onMinimize: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
@@ -991,13 +1098,17 @@ private fun QueueAdPanel(
                     playbackKey = playbackKey,
                     viewModel = viewModel,
                     modifier = Modifier
-                        .weight(1.55f)
+                        .weight(if (vrStatus != null) 1.1f else 1.55f)
                         .aspectRatio(16f / 9f),
                 )
                 Column(
                     Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (vrStatus != null) {
+                        vrStatus()
+                        return@Column
+                    }
                     QueueAdHeading(game = game, compact = true)
                     QueueStatusAndActions(
                         queueCopy = queueCopy,

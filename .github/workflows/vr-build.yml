@@ -230,7 +230,7 @@ jobs:
           # all of them here would fail for reasons unrelated to this fork's changes.
           ./gradlew --no-daemon --no-configuration-cache \
             -Popennow.abis="$OPENNOW_ABIS" \
-            :app:assembleDebug \
+            :app:assembleDebug :app:assembleDebugAndroidTest \
             :app:assembleRelease \
             :app:testDebugUnitTest --tests "com.opencloudgaming.opennow.vr.*"
 
@@ -344,6 +344,14 @@ jobs:
         with:
           name: opennow-vr-debug-${{ matrix.abi }}
           path: out/app-${{ matrix.abi }}-debug.apk
+          if-no-files-found: error
+
+      - name: Upload MuMu instrumentation tests
+        if: matrix.abi == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vr-device-tests-x86_64
+          path: android/app/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
 
       - name: Upload the unit test report

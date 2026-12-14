@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VrNavigationTest {
+    @Test fun legacyControllerAliasesWorkInTheGameKeyboardAndQueueWithoutTakingPhoneBack() {
+        val menu = android.view.KeyEvent.KEYCODE_MENU
+        assertEquals(menu, vrShortcutKey(menu, controller = false))
+        assertEquals(VrKeys.BACK, vrShortcutKey(VrKeys.BACK, controller = false))
+        assertEquals(VrKeys.BUTTON_START, vrUiKey(vrShortcutKey(menu, controller = true)))
+        assertEquals(VrKeys.BUTTON_SELECT, vrShortcutKey(VrKeys.BACK, controller = true))
+        assertEquals(VrKeys.BACK, vrUiKey(vrShortcutKey(VrKeys.BACK, controller = true)))
+        assertEquals(VrKeys.BACK, vrUiKey(VrKeys.BUTTON_SELECT))
+        assertEquals(VrKeys.BUTTON_B, vrUiKey(VrKeys.BUTTON_B))
+    }
+
     @Test fun onlyAnUnobstructedReadySessionReceivesGameInput() {
         for (ready in listOf(false, true)) {
             for (overlay in listOf(false, true)) {

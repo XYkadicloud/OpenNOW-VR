@@ -52,7 +52,8 @@ android {
         versionName = "2.6.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("boolean", "APK_UPDATES_SUPPORTED", (!buildingPlayReleaseBundle).toString())
+        // The upstream APK feed ships a different signer and does not contain Cardboard.
+        buildConfigField("boolean", "APK_UPDATES_SUPPORTED", "false")
         buildConfigField("boolean", "PLAY_STORE_RELEASE", buildingPlayReleaseBundle.toString())
         buildConfigField("boolean", "LOCAL_APP_LAUNCHER_SUPPORTED", (!buildingPlayReleaseBundle).toString())
 

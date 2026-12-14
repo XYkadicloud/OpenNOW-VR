@@ -47,6 +47,28 @@ class VrLibraryCatalogTest {
         assertEquals(0, page.focusSlot(-1))
     }
 
+    @Test fun shortLandscapeUsesOneRowAndPreservesFocusThroughResize() {
+        val focusedIndex = 10
+        val short = VrShelfPage.forGrid(15, 716, 166, focusedIndex)
+        val tall = VrShelfPage.forGrid(15, 900, 260, focusedIndex)
+        assertEquals(1, short.rows)
+        assertEquals(3, short.capacity)
+        assertEquals(2, tall.rows)
+        assertEquals(8, tall.capacity)
+        for (page in listOf(short, tall)) {
+            val slot = page.focusSlot(focusedIndex - page.start)
+            assertEquals(focusedIndex, page.start + slot)
+        }
+    }
+
+    @Test fun filteredGridBoundsTheFocusAndPageTogether() {
+        val last = VrShelfPage.forGrid(5, 880, 200, focusedIndex = 20)
+        assertEquals(1, last.index)
+        assertEquals(1, last.size)
+        assertEquals(4, last.start + last.focusSlot(20 - last.start))
+        assertEquals(0, VrShelfPage.forGrid(0, 680, 165, focusedIndex = 20).size)
+    }
+
     @Test fun favoritesIncludeRecentlyPlayedAndPreferLibraryRecord() {
         val state = OpenNowUiState(
             games = listOf(racing.copy(title = "Old title"), sailing),

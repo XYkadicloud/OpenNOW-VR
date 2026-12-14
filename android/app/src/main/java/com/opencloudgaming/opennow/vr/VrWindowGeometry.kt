@@ -23,15 +23,27 @@ internal data class VrWindowLayout(
     val controls: VrCrop? = null,
     val dialog: VrCrop? = null,
     val modal: Boolean = false,
+    val stats: VrCrop? = null,
 )
 
-internal data class VrPlane(val positions: FloatArray, val uv: FloatArray)
+internal data class VrPlane(
+    val positions: FloatArray,
+    val uv: FloatArray,
+    val bend: Float = 0f,
+    val keys: Boolean = false,
+    val triangles: Boolean = false,
+)
 
 /** Each plane has its own depth in metres. Only the source texture is shared. */
 internal object VrWindowGeometry {
     fun build(layout: VrWindowLayout, content: VrContent): List<VrPlane> {
-        if (content == VrContent.GAME || layout.width < 2 || layout.height < 2) return emptyList()
+        if (layout.width < 2 || layout.height < 2) return emptyList()
         val full = VrCrop(0, 0, layout.width, layout.height)
+        if (content == VrContent.GAME) {
+            val stats = layout.stats?.inside(full) ?: return emptyList()
+            val h = minOf(.078f, .84f * stats.height / stats.width)
+            return listOf(plane(full, stats, 1.55f, .38f, h, 0f))
+        }
         val keyboard = layout.keyboard?.inside(full)
         val dialog = layout.dialog?.inside(full)
         val modal = layout.modal || dialog != null
@@ -39,26 +51,32 @@ internal object VrWindowGeometry {
         val dock = if (modal || keyboard != null || control != null) null else layout.dock?.inside(full)
         val lower = keyboard ?: dock
         val upper = full.copy(bottom = lower?.top ?: full.bottom)
-        val main = (dialog ?: control ?: full).inside(upper)
+        val typingInGame = content == VrContent.GAME_UI && keyboard != null && !modal
+        val main = (dialog ?: control ?: full.takeUnless { typingInGame })?.inside(upper)
         val foreground = modal || content == VrContent.GAME_UI
         val result = ArrayList<VrPlane>(2)
         // Use angular dimensions to keep panels apart even on very wide phones.
-        val mainWidth = if (dialog != null) 0.94f else if (foreground) 1.16f else 1.36f
+        val mainWidth = if (dialog != null) 1.07f else if (typingInGame) .99f else if (foreground) 1.12f else 1.34f
         val mainHeight = if (main == null) 0f else minOf(
             if (keyboard != null) .43f else if (dock != null) .63f else .74f,
             mainWidth * main.height / main.width,
         )
         val lowerHeight = if (lower == null) 0f else minOf(
-            if (keyboard != null) .34f else .13f, 1.16f * lower.height / lower.width,
+            if (keyboard != null) .39f else .15f, 1.18f * lower.height / lower.width,
         )
-        val gap = if (lower == null) 0f else .045f
-        val center = (lowerHeight + gap) / 2
+        val gap = if (lower == null) 0f else .055f
+        // Keep the live game's central login fields visible above the editor.
+        val center = if (typingInGame) -.125f else (lowerHeight + gap) / 2
         if (main != null) {
-            result.add(plane(full, main, if (foreground) 1.48f else 1.92f, center, mainHeight, 0f))
+            result.add(plane(full, main, if (foreground) 1.48f else 1.92f, center, mainHeight, 0f)
+                .copy(bend = if (dialog != null) .14f else .30f))
         }
         if (lower != null) {
             result.add(plane(full, lower, if (keyboard != null) 1.16f else 1.42f,
-                -(mainHeight + gap) / 2, lowerHeight, if (keyboard != null) .29f else .18f))
+                center - (mainHeight + lowerHeight) / 2 - gap, lowerHeight,
+                if (keyboard != null) .48f else .23f).copy(
+                    bend = if (keyboard != null) .49f else .34f, keys = keyboard != null,
+                ))
         }
         return result
     }
