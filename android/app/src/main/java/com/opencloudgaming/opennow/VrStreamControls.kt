@@ -62,12 +62,17 @@ internal fun VrStreamControls(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(gameTitle, modifier = Modifier.weight(1f), color = SpaceWhite, fontSize = 21.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("A 确认    B 继续游戏", color = VrAccent, fontSize = 15.sp, maxLines = 1)
+                VrPadHints(confirmLabel = "确认", backLabel = "继续游戏")
             }
-            Text(
-                "${stats.fps ?: "–"} FPS    ·    ${stats.pingMs ?: "–"} ms    ·    ${formatRuntimeBitrate(stats.bitrateKbps)}",
-                color = SpaceMuted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "${stats.fps ?: "–"} FPS    ·    ${stats.pingMs ?: "–"} ms    ·    ${formatRuntimeBitrate(stats.bitrateKbps)}",
+                    modifier = Modifier.weight(1f), color = SpaceMuted, fontSize = 16.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (statsVisible) Text("返回游戏后显示右侧窗", color = VrAccent, fontSize = 16.sp, maxLines = 1)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 VrControl("软键盘", Icons.Outlined.Keyboard, Modifier.weight(1f).focusRequester(keyboard),
                     surface = true, onClick = onKeyboard)

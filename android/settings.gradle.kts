@@ -5,9 +5,8 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
-plugins {
-    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
-}
+// Both the app and buildSrc target the same JDK 17 provided by setup-java in CI.
+// Keep toolchain discovery local so configuration needs no remote JDK resolver.
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)

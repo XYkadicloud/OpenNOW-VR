@@ -70,6 +70,9 @@ object VrSession {
 
     private var store: VrSettingsStore? = null
     private val router = VrGamepadRouter()
+    private val pads = VrPadTracker()
+    internal val padLabels = pads.labels
+    private var stopWatchingPads: (() -> Unit)? = null
 
     // Analogue LT/RT long-press. A held trigger axis can STOP emitting MotionEvents once it
     // bottoms out, so unlike the keycode path there is no OS key-repeat to "兑现" the 500 ms hold.
@@ -81,6 +84,7 @@ object VrSession {
     // needed on a real device once onTriggerEvent() arms a hold.
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private var triggerHoldRunnable: Runnable? = null
+    private var triggerOwner: Int? = null
     private var triggerHoldArmed = false
     /**
      * Latched once this physical hold has produced its ONE toggle. Some pads keep reporting a
@@ -160,6 +164,17 @@ object VrSession {
         store = VrSettingsStore(context)
         _settings.value = store!!.load()
         syncRouter()
+        detachPads()
+        stopWatchingPads = pads.watch(context) { deviceId ->
+            router.onDisconnect(deviceId)
+            if (triggerOwner == deviceId) cancelTriggerHold()
+            scheduleKeyHold()
+        }
+    }
+
+    internal fun detachPads() {
+        stopWatchingPads?.invoke()
+        stopWatchingPads = null
     }
 
     fun setEnabled(value: Boolean) {
@@ -234,6 +249,9 @@ object VrSession {
     fun onKeyEvent(event: KeyEvent, shortcutKey: Int = event.keyCode): Boolean {
         val key = event.keyCode
         val action = event.action
+        if (action == VrKeys.ACTION_DOWN && event.repeatCount == 0 && !event.isCanceled) {
+            pads.onPress(event.deviceId)
+        }
         val active = _enabled.value
         val game = active && !_menuOpen.value && _content.value == VrContent.GAME
         if (!active && !isGamepadSource(event.source) && !buttons.isDraining) return false
@@ -261,9 +279,17 @@ object VrSession {
     }
 
     fun onMotionEvent(event: MotionEvent): Boolean {
+        if (!_enabled.value) return false
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && isGamepadSource(event.source)) {
+            pads.onAxes(
+                event.deviceId, event.getAxisValue(VrKeys.AXIS_X), event.getAxisValue(VrKeys.AXIS_Y),
+                event.getAxisValue(VrKeys.AXIS_HAT_X), event.getAxisValue(VrKeys.AXIS_HAT_Y),
+                router.deadZone,
+            )
+        }
         // No source gate while the VR menu is open: some pads report axes from a keyboard-ish
         // source, which used to make the left stick silently do nothing.
-        if (!_enabled.value || !router.menuOpen) return false
+        if (!router.menuOpen) return false
         val x = event.getAxisValue(VrKeys.AXIS_X)
         val y = event.getAxisValue(VrKeys.AXIS_Y)
         // A lot of Bluetooth pads send the physical D-pad as AXIS_HAT_Y, not KEYCODE_DPAD_*.
@@ -286,16 +312,18 @@ object VrSession {
      *
      * A pad that emits BOTH keycodes and axes is handled by the debounce in handle().
      */
-    fun onTriggerEvent(l2: Float, r2: Float) {
+    fun onTriggerEvent(l2: Float, r2: Float, deviceId: Int) {
         if (!_enabled.value || _menuOpen.value) {
             cancelTriggerHold()
             return
         }
+        if (triggerOwner != null && triggerOwner != deviceId) return
         if (!router.passthroughTriggersHeld(l2, r2)) {
             cancelTriggerHold()
             return
         }
         if (triggerHoldArmed || triggerHoldConsumed) return
+        triggerOwner = deviceId
         triggerHoldArmed = true
         val runnable = Runnable {
             triggerHoldArmed = false
@@ -308,6 +336,7 @@ object VrSession {
     }
 
     private fun cancelTriggerHold() {
+        triggerOwner = null
         triggerHoldArmed = false
         triggerHoldConsumed = false
         // Only touch the (lazy, Android-only) Handler when a runnable actually exists — which can

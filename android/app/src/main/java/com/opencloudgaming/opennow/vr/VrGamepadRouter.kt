@@ -67,25 +67,31 @@ class VrGamepadRouter {
     var deadZone: Float = VrSettings.DEFAULT.gamepadDeadZone
     var repeatMs: Long = VrSettings.DEFAULT.menuRepeatMs
 
-    private val pressed = HashSet<Int>()
-    private var comboFired = false
+    private val buttonsByPad = mutableMapOf<Int, PadButtons>()
     private var lastAxisMs = Long.MIN_VALUE
     private var lastKeyRepeatMs = Long.MIN_VALUE
     /** Last normalised AXIS_HAT_Y (-1/0/1) so a held hat direction fires only ONCE. */
     private var lastHatY = 0f
     private val menuHolds = mutableMapOf<Int, MenuHold>()
-    /** Time when the L2+R2 hold began. Long.MIN_VALUE = no hold in progress. */
-    private var passthroughHoldStartMs = Long.MIN_VALUE
-    /** Latches once the L2+R2 long-press fired, until one of the triggers is released. */
-    private var passthroughHoldFired = false
+    // Never assemble a shoulder or trigger chord from two different controllers.
+    private class PadButtons {
+        val pressed = HashSet<Int>()
+        var comboFired = false
+        var triggerDue: Long? = null
+        fun comboPressed() = VrKeys.VR_TOGGLE_COMBOS.any { (a, b) -> a in pressed && b in pressed }
+        fun triggersHeld() = VrKeys.PASSTHROUGH_TOGGLE_COMBO.all { it in pressed }
+    }
+
+    internal fun onDisconnect(deviceId: Int) {
+        buttonsByPad.remove(deviceId)
+        menuHolds.remove(deviceId)
+    }
 
     fun reset() {
-        pressed.clear()
-        comboFired = false
+        buttonsByPad.clear()
         lastAxisMs = Long.MIN_VALUE
         lastKeyRepeatMs = Long.MIN_VALUE
         menuHolds.clear()
-        clearPassthroughHold()
         editing = false
         lastHatY = 0f
     }
@@ -101,13 +107,14 @@ class VrGamepadRouter {
             if (hold.empty) menuHolds.remove(deviceId)
             return command
         }
+        val pad = buttonsByPad.getOrPut(deviceId) { PadButtons() }
         if (action == VrKeys.ACTION_UP) {
-            pressed.remove(keyCode)
+            pad.pressed.remove(keyCode)
             lastKeyRepeatMs = Long.MIN_VALUE
-            if (!comboPressed()) comboFired = false
+            if (!pad.comboPressed()) pad.comboFired = false
             // Releasing EITHER trigger drops the hold, so a fresh deliberate long-press is
             // required for the next ON/OFF toggle. OS key-repeat alone can never re-fire it.
-            if (!passthroughComboHeld()) clearPassthroughHold()
+            if (!pad.triggersHeld()) pad.triggerDue = null
             return if (menuOpen) VrCommand.Consumed else VrCommand.PassThrough
         }
         if (action != VrKeys.ACTION_DOWN) return VrCommand.PassThrough
@@ -119,20 +126,17 @@ class VrGamepadRouter {
         //  2. Even their own OS key-repeat (alreadyDown == true) would re-arm the combo once the
         //     panel closed, with the same result.
         // A stale combination can never fire; the user must release and press the pair again.
-        val comboBefore = comboPressed()
-        val alreadyDown = !pressed.add(keyCode)
-        val comboNow = comboPressed()
-        // L2+R2 is a SEPARATE combo from L1+R1 (which enters VR). Tracking it here keeps the two
-        // independent: a held trigger pair can never accidentally look like the VR toggle.
-        val passthroughComboNow = passthroughComboHeld()
+        val comboBefore = pad.comboPressed()
+        val alreadyDown = !pad.pressed.add(keyCode)
+        val comboNow = pad.comboPressed()
         val shoulderDown = keyCode == VrKeys.BUTTON_L1 || keyCode == VrKeys.BUTTON_R1
         if (!menuOpen && !gameActive && comboNow) {
-            if (!comboBefore && shoulderDown && !comboFired) {
-                comboFired = true
+            if (!comboBefore && shoulderDown && !pad.comboFired) {
+                pad.comboFired = true
                 return VrCommand.ToggleVrMode
             }
             // In the game both shoulders belong to the cloud, including other simultaneous keys.
-            if (alreadyDown || comboFired) return VrCommand.Consumed
+            if (alreadyDown || pad.comboFired) return VrCommand.Consumed
         }
         // Some Bluetooth controllers emit no repeat at all. Android schedules pollHolds at
         // the same deadline as this path. Both use the same latches, so only one can fire.
@@ -154,10 +158,8 @@ class VrGamepadRouter {
         // Arm the L2+R2 hold clock on the INITIAL down that completes the pair, exactly like the
         // menu long-press: starting it on the first OS key-repeat would add the device's repeat
         // delay on top of the user's 500 ms hold.
-        if (vrEnabled && passthroughComboNow && !passthroughHoldFired &&
-            passthroughHoldStartMs == Long.MIN_VALUE
-        ) {
-            passthroughHoldStartMs = timeMs
+        if (vrEnabled && keyCode in VrKeys.PASSTHROUGH_TOGGLE_COMBO && pad.triggersHeld()) {
+            pad.triggerDue = timeMs + VrKeys.PASSTHROUGH_LONG_PRESS_MS
         }
         return VrCommand.PassThrough
     }
@@ -255,26 +257,21 @@ class VrGamepadRouter {
     internal fun nextHoldMs(): Long? {
         if (!vrEnabled || menuOpen) return null
         val menu = menuHolds.values.minOfOrNull { it.deadline } ?: Long.MAX_VALUE
-        val camera = if (!passthroughHoldFired && passthroughHoldStartMs != Long.MIN_VALUE) {
-            passthroughHoldStartMs + VrKeys.PASSTHROUGH_LONG_PRESS_MS
-        } else Long.MAX_VALUE
+        val camera = buttonsByPad.values.minOfOrNull { it.triggerDue ?: Long.MAX_VALUE } ?: Long.MAX_VALUE
         return minOf(menu, camera).takeUnless { it == Long.MAX_VALUE }
     }
 
     internal fun pollHolds(nowMs: Long): VrCommand {
         if (!vrEnabled || menuOpen) return VrCommand.PassThrough
         for (hold in menuHolds.values) hold.poll(nowMs)?.let { return it }
-        if (!passthroughHoldFired && passthroughComboHeld() && passthroughHoldStartMs != Long.MIN_VALUE &&
-            nowMs - passthroughHoldStartMs >= VrKeys.PASSTHROUGH_LONG_PRESS_MS
-        ) {
-            passthroughHoldFired = true
-            return VrCommand.TogglePassthrough
+        for (pad in buttonsByPad.values) {
+            val due = pad.triggerDue ?: continue
+            if (nowMs >= due) {
+                pad.triggerDue = null
+                return VrCommand.TogglePassthrough
+            }
         }
         return VrCommand.PassThrough
-    }
-
-    private fun comboPressed(): Boolean = VrKeys.VR_TOGGLE_COMBOS.any { (a, b) ->
-        pressed.contains(a) && pressed.contains(b)
     }
 
     /** The settings chord supersedes solo START, even when SELECT was pressed second.
@@ -339,16 +336,6 @@ class VrGamepadRouter {
             disarm()
             return command
         }
-    }
-
-    /** True only while BOTH triggers are physically held. Independent of the L1+R1 VR combo. */
-    private fun passthroughComboHeld(): Boolean =
-        pressed.contains(VrKeys.PASSTHROUGH_TOGGLE_COMBO[0]) &&
-            pressed.contains(VrKeys.PASSTHROUGH_TOGGLE_COMBO[1])
-
-    private fun clearPassthroughHold() {
-        passthroughHoldStartMs = Long.MIN_VALUE
-        passthroughHoldFired = false
     }
 
     companion object {

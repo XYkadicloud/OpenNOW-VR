@@ -34,6 +34,7 @@ import com.opencloudgaming.opennow.SettingSwitch
 fun VrSettingsSection() {
     val settings by VrSession.settings.collectAsStateWithLifecycle()
     val enabled by VrSession.enabled.collectAsStateWithLifecycle()
+    val pad = vrPadLabels()
     val context = LocalContext.current
 
     // ACTION_OPEN_DOCUMENT + takePersistableUriPermission keeps the imported panorama readable
@@ -62,8 +63,9 @@ fun VrSettingsSection() {
         SettingSwitch(
             label = "VR 模式（Cardboard）",
             checked = enabled,
-            description = "每次启动默认使用 2D。进入 VR 后用手柄选择游戏、搜索和控制串流。" +
-                "轻触手机回正，长按 START + SELECT 打开 VR 菜单。选择 2D 或按手机返回键退出。",
+            description = "每次启动默认使用 2D。按 ${pad.l1} + ${pad.r1} 进入 VR，轻触手机回正。" +
+                "串流时长按 ${pad.start} 打开快捷菜单，长按 ${pad.start} + ${pad.select} 打开 VR 设置。" +
+                "选择 2D 或按手机返回键退出 VR。",
         ) { VrSession.setEnabled(it) }
 
         SettingSwitch(
@@ -206,7 +208,7 @@ fun VrSettingsSection() {
         Text(
             "三种样式都保持各自比例、不拉伸：叠加 = 4:3 摄像头窗口在正前方、16:9 游戏幕布居中盖在上面；" +
                 "摄像头为主 = 摄像头放大为主画面、游戏缩成右下角小窗；双窗口并排 = 左摄像头、右游戏互不重叠。" +
-                "长按手柄 L2+R2（LT/RT）只负责开启 / 关闭透视，不会改动这里选好的样式。",
+                "长按 ${pad.l2} + ${pad.r2} 开关透视，保留当前样式。",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 4.dp),
         )

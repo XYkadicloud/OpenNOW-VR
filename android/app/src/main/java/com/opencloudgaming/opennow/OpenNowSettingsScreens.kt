@@ -2,6 +2,9 @@ package com.opencloudgaming.opennow
 
 // OpenNOW-VR: native settings section (no floating overlay button).
 import com.opencloudgaming.opennow.vr.VrSettingsSection
+import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.vrPadLabels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1442,7 +1445,12 @@ private fun SettingsContent(
                 SettingSwitch(
                     label = stringResource(R.string.stream_panel_mouse_mode),
                     checked = settings.controllerMouseEmulation,
-                    description = "Toggle in Stream Controls per session. Left stick moves the cursor, right stick scrolls, A button clicks, B button right-clicks.",
+                    description = if (VrSession.enabled.collectAsStateWithLifecycle().value) {
+                        val pad = vrPadLabels()
+                        "在串流菜单中开关。左摇杆移动，右摇杆滚动，${pad.a} 左键，${pad.b} 右键。"
+                    } else {
+                        "Toggle in Stream Controls per session. Left stick moves the cursor, right stick scrolls, A button clicks, B button right-clicks."
+                    },
                 ) { enabled ->
                     viewModel.updateSettings(settings.copy(controllerMouseEmulation = enabled))
                 }

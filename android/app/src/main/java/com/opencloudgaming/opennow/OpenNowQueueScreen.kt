@@ -306,9 +306,20 @@ internal fun VrQueueStatus(
     Column(Modifier.fillMaxWidth().testTag("vr-queue"),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (withAd) Text(stringResource(R.string.queue_advertisement), color = SpaceMuted, fontSize = 16.sp)
-        Text(title, color = SpaceWhite, fontSize = if (withAd) 21.sp else 27.sp,
-            lineHeight = if (withAd) 25.sp else 32.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, Modifier.weight(1f), color = SpaceWhite, fontSize = if (withAd) 21.sp else 27.sp,
+                lineHeight = if (withAd) 25.sp else 32.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            VrPadHints(
+                navigateDown = focused,
+                backLabel = when {
+                    confirming -> stringResource(R.string.action_back)
+                    canMinimize -> stringResource(R.string.action_minimize)
+                    else -> null
+                },
+            )
+        }
         Column(
             Modifier.fillMaxWidth().testTag("vr-queue-status")
                 .focusRequester(info).focusProperties { down = firstAction }

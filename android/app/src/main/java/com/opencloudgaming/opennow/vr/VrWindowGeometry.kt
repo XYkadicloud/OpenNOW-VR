@@ -41,8 +41,19 @@ internal object VrWindowGeometry {
         val full = VrCrop(0, 0, layout.width, layout.height)
         if (content == VrContent.GAME) {
             val stats = layout.stats?.inside(full) ?: return emptyList()
-            val h = minOf(.078f, .84f * stats.height / stats.width)
-            return listOf(plane(full, stats, 1.55f, .38f, h, 0f))
+            // A portrait monitor to the right of the cinema. Its outer edge turns towards
+            // the viewer. Both eyes see the same world points with their own eye transforms.
+            val depth = 1.85f
+            val h = minOf(.52f, .41f * stats.height / stats.width)
+            val monitor = plane(full, stats, depth, 0f, h, 0f)
+            val points = monitor.positions
+            val yaw = .43f
+            for (i in points.indices step 3) {
+                val x = points[i]
+                points[i] = .47f * depth + x * cos(yaw)
+                points[i + 2] += x * sin(yaw)
+            }
+            return listOf(monitor)
         }
         val keyboard = layout.keyboard?.inside(full)
         val dialog = layout.dialog?.inside(full)
@@ -96,6 +107,30 @@ internal object VrWindowGeometry {
                 -x, y + dy, -depth - dz, x, y + dy, -depth - dz),
             floatArrayOf(l, b, r, b, l, t, r, t),
         )
+    }
+
+    /**
+     * Fit the whole cinema left of the monitor without stretching the decoded image.
+     * Distances here are metres. The curved edge is the nearest point on the screen, so
+     * bounding it also bounds all interior vertices, even for a very wide curved screen.
+     * Recomputed only when the video mesh or passthrough layout changes.
+     */
+    fun fitBesideStats(
+        out: FloatArray, distance: Float, halfWidth: Float, halfHeight: Float, edgeRise: Float,
+        verticalOffset: Float,
+    ) {
+        val d = distance.coerceAtLeast(1.65f)
+        val k = minOf(d / distance, .45f * d / (halfWidth + .45f * edgeRise),
+            .36f * d / (halfHeight + .36f * edgeRise))
+        val near = d - k * edgeRise
+        val room = (.37f * near - k * halfHeight).coerceAtLeast(0f)
+        VrMatrix4.identityInto(out)
+        out[0] = k
+        out[5] = k
+        out[10] = k
+        out[12] = minOf(0f, .195f * near - k * halfWidth)
+        out[13] = (k * verticalOffset).coerceIn(-room, room) - k * verticalOffset
+        out[14] = k * distance - d
     }
 
     /** Center the crop within this eye, including the odd pixel on odd-width displays. */

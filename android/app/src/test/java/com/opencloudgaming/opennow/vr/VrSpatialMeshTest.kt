@@ -95,7 +95,34 @@ class VrSpatialMeshTest {
     }
 
     @Test
-    fun gameDrawsOnlyTheClippedFlatStatsHudAboveTheCenter() {
+    fun bothEyesKeepAProjectedGapWithExtremeCinemaAndViewerSettings() {
+        val monitor = meshes(window.copy(stats = VrCrop(0, 0, 504, 640)), VrContent.GAME).single().positions
+        for (scale in listOf(.4f, 1f, 3f)) for (distance in listOf(.8f, 2.2f, 6f)) {
+            for (aspect in listOf(.25f, 16f / 9f, 21f / 9f, 8f)) for (curve in listOf(0f, .5f, 1f)) {
+                for (offset in listOf(-1f, 0f, 1f)) {
+                    val p = VrScreenGeometry.build(scale, distance, offset, curve, aspect).positions
+                    val m = VrMatrix4.identity()
+                    VrWindowGeometry.fitBesideStats(m, distance, -p[0], VrScreenGeometry.halfHeight(scale),
+                        p[2] + distance, offset)
+                    assertEquals(m[0], m[5], 0f)
+                    for (eye in listOf(-.04f, .04f)) {
+                        val left = (monitor.indices step 3).minOf { (monitor[it] - eye) / -monitor[it + 2] }
+                        for (i in p.indices step 3) {
+                            val depth = -(m[10] * p[i + 2] + m[14])
+                            val x = (p[i] * m[0] + m[12] - eye) / depth
+                            val y = (p[i + 1] * m[5] + m[13]) / depth
+                            assertTrue(depth > .1f)
+                            assertTrue(x > -.75f && x < left - .03f)
+                            assertTrue(y in -0.38f..0.38f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun gameDrawsOnlyTheClippedInwardFacingStatsMonitorOnTheRight() {
         val layout = window.copy(keyboard = keyboard, controls = VrCrop(10, 10, 1910, 1070))
         assertTrue(meshes(layout, VrContent.GAME).isEmpty())
         assertTrue(meshes(layout.copy(stats = VrCrop(0, -80, 980, 1)), VrContent.GAME).isEmpty())
@@ -103,7 +130,9 @@ class VrSpatialMeshTest {
         assertFalse(hud.triangles)
         val p = hud.positions
         assertEquals(12, p.size)
-        assertTrue((p.indices step 3).all { p[it + 1] > 0f && p[it + 2] == p[2] })
+        assertTrue((p.indices step 3).all { p[it] > 0f })
+        assertTrue(p[5] > p[2])
+        assertEquals(-p[1], p[7], 1e-6f)
         val l = .5f / layout.width
         val r = 979.5f / layout.width
         val t = .5f / layout.height

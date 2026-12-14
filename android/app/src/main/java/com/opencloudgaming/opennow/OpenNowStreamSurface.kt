@@ -103,7 +103,6 @@ import kotlinx.coroutines.CancellationException
 import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
 import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.vrControlsBounds
-import com.opencloudgaming.opennow.vr.vrStatsBounds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -986,7 +985,15 @@ internal fun StreamScreen(
                 statsVisible && statusMaxX > 0f &&
                 statusX in (statusMaxX * 0.25f)..(statusMaxX * 0.75f) && statusY < 48f
             ) 48 else 8
-            if (statsVisible && (!inVr || !streamOverlayOpen || statusBarDragging)) {
+            if (statsVisible && inVr && !streamOverlayOpen) {
+                // Only this rectangle is sampled for the side window. Keep transient phone
+                // notifications and touch controls out of it without taking gamepad focus.
+                VrStreamStatsPanel(
+                    stats = streamStats,
+                    targetFps = launchStreamSettings.fps,
+                    modifier = Modifier.align(Alignment.CenterEnd).zIndex(2f),
+                )
+            } else if (statsVisible && (!inVr || statusBarDragging)) {
                 StreamStatsPill(
                     streamStats = streamStats,
                     streamSettings = requestedStreamSettings,
@@ -1005,7 +1012,6 @@ internal fun StreamScreen(
                     } else null,
                     touchControlsToggleEnabled = !streamOverlayOpen,
                     modifier = streamStatusBarPlacement(statusX, statusY)
-                        .then(if (inVr && !streamOverlayOpen) Modifier.vrStatsBounds() else Modifier)
                         .then(if (touchControlsShortcutAvailable && !streamOverlayOpen) Modifier.zIndex(1f) else Modifier)
                         .onSizeChanged { statusPillSize = it }
                         .then(if (statusBarDragging) Modifier.pointerInput(

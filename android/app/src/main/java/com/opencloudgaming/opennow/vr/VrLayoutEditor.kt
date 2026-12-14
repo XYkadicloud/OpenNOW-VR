@@ -128,11 +128,12 @@ internal fun BoxScope.VrLayoutEditorBar(
             }
         }
     }
+    val pad = vrPadLabels()
     BasicText(
         text = if (editor.selected != null) {
-            "LB / RB 切换控件    方向键移动    X / Y 缩小或放大同组控件    A 完成"
+            "${pad.l1} / ${pad.r1} 切换控件    方向键移动    ${pad.x} / ${pad.y} 缩放同组控件    ${pad.a} 完成"
         } else {
-            "当前布局没有可见控件    A 完成"
+            "当前布局没有可见控件    ${pad.a} 完成"
         },
         modifier = Modifier.align(if (editor.showBarAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
             .padding(8.dp)

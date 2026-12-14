@@ -113,6 +113,18 @@ class VrMenuModelTest {
     }
 
     @Test
+    fun actionRowsFollowTheActiveControllerWithoutChangingValues() {
+        val settings = VrSettings.DEFAULT
+        val actions = listOf(VrMenuItemId.RECENTER, VrMenuItemId.SCAN_QR, VrMenuItemId.RESET_DEFAULTS, VrMenuItemId.EXIT_VR)
+        for (id in actions) {
+            assertEquals("按 A 执行", VrMenuModel.display(settings, id, VrPadLabels.XBOX.a))
+            assertEquals("按 × 执行", VrMenuModel.display(settings, id, VrPadLabels.PLAYSTATION.a))
+        }
+        val id = VrMenuItemId.BRIGHTNESS
+        assertEquals(VrMenuModel.display(settings, id), VrMenuModel.display(settings, id, VrPadLabels.PLAYSTATION.a))
+    }
+
+    @Test
     fun displayNeverReturnsBlank() {
         VrMenuItemId.values().forEach { id ->
             assertTrue("blank label for $id", VrMenuModel.display(VrSettings.DEFAULT, id).isNotBlank())

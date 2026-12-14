@@ -20,6 +20,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import com.google.cardboard.sdk.CardboardView
+import com.opencloudgaming.opennow.R
 import com.google.cardboard.sdk.HeadTransform
 import com.google.cardboard.sdk.Viewport
 import java.nio.ByteBuffer
@@ -133,6 +134,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     private var lastSelectedIndex = -1
     private var lastMenuPage: VrMenuPage = VrMenuModel.pages.first()
     private var lastEditMode = false
+    private var panelPad = VrSession.padLabels.value
 
     // Diagnostic-only logging state. All access is on the single GL thread, so plain fields are OK.
     // Per-frame logging is throttled to one line every LOG_INTERVAL_FRAMES; key state changes
@@ -279,6 +281,11 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f
     }
     private val gameMvpMatrix = FloatArray(16)
+    private val statsCinema = VrMatrix4.identity()
+    private val statsPairedCinema = VrMatrix4.identity()
+    private val statsMvp = FloatArray(16)
+    private var statsHeadLocked = false
+    private val statsVisible get() = showWindows && frameContent == VrContent.GAME
     /** Stream aspect last used for the layout; a change forces rebuildPassthroughQuad(). */
     private var ptAppliedGameAspect = 0f
 
@@ -336,8 +343,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // Background: only raise a flag. applySettings runs on the MAIN thread; the GL texture
         // (re)load and release MUST happen on the GL thread, so drawBackground() owns all GL work.
         val bgChanged = next.backgroundEnabled != prev.backgroundEnabled ||
-            next.backgroundImageUri != prev.backgroundImageUri ||
-            next.backgroundBrightness != prev.backgroundBrightness
+            next.backgroundImageUri != prev.backgroundImageUri
         if (bgChanged) bgDirty = true
         // Passthrough: camera (re)start, preview buffer size and the window quad all need the GL
         // thread, so applySettings() only raises ONE flag. A screenScale / distance change also
@@ -355,7 +361,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             next.passthroughHeadLocked != prev.passthroughHeadLocked ||
             next.screenScale != prev.screenScale ||
             next.screenDistanceMeters != prev.screenDistanceMeters
-        if (passthroughChanged) ptConfigDirty = true
+        if (passthroughChanged || geometryChanged) ptConfigDirty = true
     }
 
     /** Safe to call between eyes or before the first sensor measurement. */
@@ -408,6 +414,12 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         frameContent = VrSession.content.value
         if (frameContent == VrContent.APP && previous != VrContent.APP) hasVideoFrame = false
         val menuOpen = VrSession.menuOpen.value
+        val pad = VrSession.padLabels.value
+        // Button legends change without moving focus when a different controller takes over.
+        if (pad != panelPad || (menuOpen && previous != frameContent)) {
+            panelPad = pad
+            panelDirty = true
+        }
         val selectedIndex = VrSession.selectedIndex.value
         val menuPage = VrSession.menuPage.value
         val editMode = VrSession.editMode.value
@@ -550,7 +562,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (showWindows) {
             val ui = panel ?: return
             GLES20.glUseProgram(ui.program)
-            GLES20.glUniformMatrix4fv(ui.mvp, 1, false, mvpMatrix, 0)
+            val uiMvp = if (statsVisible && statsHeadLocked) headLockedMvpMatrix else mvpMatrix
+            GLES20.glUniformMatrix4fv(ui.mvp, 1, false, uiMvp, 0)
             GLES20.glUniform1f(ui.brightness, 1f)
             GLES20.glUniform1f(ui.flip, PANEL_FLIP_Y)
             GLES20.glUniform1i(ui.texture, 0)
@@ -590,7 +603,10 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
 
         // Both are BACKGROUND layers; never double-composite them. If passthrough is on but the
         // camera has no frame yet (or failed), fall back to the panorama / pure black as before.
-        val passthroughDrawn = drawPassthroughWindow(cameraMvp, s)
+        statsHeadLocked = false
+        val paired = layoutRequested && statsVisible
+        if (paired) VrMatrix4.multiplyInto(statsMvp, cameraMvp, statsPairedCinema)
+        val passthroughDrawn = drawPassthroughWindow(if (paired) statsMvp else cameraMvp, s)
         if (!passthroughDrawn) drawBackground(s, mvp, allowBackgroundLoad)
         if (!drawPanel) return
         val handles = (if (useVideo) video else panel) ?: return
@@ -602,8 +618,11 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // The panel and menu (useVideo == false) always keep the original MVP — never shrunk.
         val layoutActive = layoutRequested && passthroughDrawn
         val streamMvp = if (layoutActive) {
-            VrMatrix4.multiplyInto(gameMvpMatrix, streamBaseMvp, gameModelMatrix)
+            statsHeadLocked = paired
+            VrMatrix4.multiplyInto(gameMvpMatrix, if (paired) statsMvp else streamBaseMvp, gameModelMatrix)
             gameMvpMatrix
+        } else if (statsVisible && useVideo) {
+            VrMatrix4.multiplyInto(statsMvp, mvp, statsCinema)
         } else {
             mvp
         }
@@ -696,7 +715,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             noteZoomSkip("zoomScale=${s.zoomScale}（1.00x = 关闭放大）")
             return
         }
-        if (lastMenuOpen || frameContent != VrContent.GAME || !hasVideoFrame) return
+        // Fit both windows in the viewer. Resume the saved zoom as soon as the monitor closes.
+        if (lastMenuOpen || frameContent != VrContent.GAME || statsVisible || !hasVideoFrame) return
         val prog = panel
         if (prog == null) {
             noteZoomSkip("panel program not ready")
@@ -1372,6 +1392,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         gameModelMatrix[5] = gameScaleY
         gameModelMatrix[12] = gameTx
         gameModelMatrix[13] = gameTy
+        fitStatsCinema(s, gameAspect, maxOf(camHalfW + kotlin.math.abs(camCx),
+            gameTx + gameScaleX * u * gameAspect), maxOf(camHalfH, gameScaleY * u - gameTy))
 
         // Base UVs match VrScreenGeometry (v=0 at the TOP of the quad). Bake the sensor/display
         // rotation and the front-camera mirror into the sampled coords: pure CPU buffer work,
@@ -1497,8 +1519,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         canvas.drawText("手柄操作", 44f, 250f, hint)
         hint.color = c[7]
         hint.textSize = 15f
-        canvas.drawText("长按 START+SELECT 或 HOME：打开设置（二级页面）", 44f, 280f, hint)
-        canvas.drawText("系统返回键 / 设置「退出 VR」退出 · L1+R1 只进入", 44f, 306f, hint)
+        canvas.drawText("串流时长按 ${panelPad.start} 打开快捷菜单 · 软键盘与性能统计", 44f, 280f, hint)
+        canvas.drawText("长按 ${panelPad.start} + ${panelPad.select} 打开设置 · 选择「退出 VR」返回 2D", 44f, 306f, hint)
 
         // Real camera parameters, so "方向是错的 / 分辨率没生效" is diagnosable on the device
         // without adb. Only shown when passthrough is on, so the default board is unchanged.
@@ -1603,7 +1625,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             label.color = if (chosen) c[1] else c[6]
             canvas.drawText(item.label, 182f, center + 9f, label)
 
-            val display = VrMenuModel.display(s, item.id)
+            val display = VrMenuModel.display(s, item.id, confirm = panelPad.a)
             value.color = if (chosen) c[1] else c[4]
             val valueEnd = if (item.kind == VrMenuItemKind.TOGGLE) 650f else 716f
             val valueLeft = valueEnd - value.measureText(display)
@@ -1640,18 +1662,27 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         }
 
         val help = if (editing) {
-            "左摇杆 ←→ 微调   ↑↓ 快调     A 完成     B 返回"
+            "左摇杆 ←→ 微调   ↑↓ 快调     ${panelPad.a} 完成     ${panelPad.b} 返回"
         } else {
             val action = when (current.kind) {
                 VrMenuItemKind.RANGE -> "编辑"
                 VrMenuItemKind.ENUM, VrMenuItemKind.TOGGLE -> "切换"
                 VrMenuItemKind.ACTION -> "确认"
             }
-            "LB / RB 换页     ↑↓ 选择     A $action     B 返回"
+            "${panelPad.l1} / ${panelPad.r1} 换页     ↑↓ 选择     ${panelPad.a} $action     ${panelPad.b} 返回"
         }
         hint.color = if (editing) focusColor else c[6]
         hint.textSize = 22f
         canvas.drawText(help, (PANEL_W - hint.measureText(help)) / 2f, 409f, hint)
+    }
+
+    private fun fitStatsCinema(s: VrSettings, aspect: Float, width: Float, height: Float) {
+        val halfWidth = VrScreenGeometry.halfWidth(s.screenScale, aspect)
+        // The passthrough layouts use the original curved mesh with an XY scale only.
+        val bend = s.curvature * VrScreenGeometry.MAX_BEND_RADIANS
+        val rise = if (bend > 1e-5f) halfWidth * (1f - kotlin.math.cos(bend)) / bend else 0f
+        VrWindowGeometry.fitBesideStats(statsPairedCinema, s.screenDistanceMeters,
+            width, height + kotlin.math.abs(s.screenVerticalOffset), rise, 0f)
     }
 
     private fun rebuildMesh() {
@@ -1664,6 +1695,11 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         val mesh = if (lastMenuOpen) {
             VrScreenGeometry.build(0.92f, 1.62f, 0f, .48f, MENU_ASPECT)
         } else VrScreenGeometry.build(s, aspect, segments)
+        if (!lastMenuOpen) {
+            VrWindowGeometry.fitBesideStats(statsCinema, s.screenDistanceMeters,
+                -mesh.positions[0], VrScreenGeometry.halfHeight(s.screenScale),
+                mesh.positions[2] + s.screenDistanceMeters, s.screenVerticalOffset)
+        }
         positionBuffer.clear()
         positionBuffer.put(mesh.positions)
         positionBuffer.position(0)
@@ -1926,8 +1962,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
 
     /**
      * Decodes the user-imported image (content:// URI, file:// URI or plain absolute path).
-     * Falls back to a built-in procedural starfield so the background is never blank and needs
-     * NO bundled asset — importing is entirely optional.
+     * Keep the user's panorama if configured. The bundled equirectangular night sky
+     * is decoded once per texture and does not require a network request.
      */
     private fun loadBackgroundBitmap(): Bitmap? {
         val path = settings.backgroundImageUri
@@ -1946,7 +1982,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             if (decoded != null) return decoded
             Log.w(TAG, "loadBackgroundBitmap: '$path' produced no bitmap; using procedural backdrop")
         }
-        return createProceduralBackdrop()
+        return BitmapFactory.decodeResource(context.resources, R.raw.vr_aurora) ?: createProceduralBackdrop()
     }
 
     /** Deterministic dark-blue gradient + stars, drawn once into a 2:1 equirectangular bitmap. */

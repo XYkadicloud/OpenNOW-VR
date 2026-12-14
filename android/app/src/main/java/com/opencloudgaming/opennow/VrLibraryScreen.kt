@@ -3,6 +3,7 @@ package com.opencloudgaming.opennow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -27,18 +28,28 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
 import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.vrDockBounds
 
 internal val VrAccent = Color(0xFF64E3FF)
-private val VrPanel = Color(0xFF132437)
-private val VrBackdrop = Brush.linearGradient(listOf(Color(0xFF12293F), SpaceInk, Color(0xFF07101F)))
+private val VrBackdrop = Brush.linearGradient(listOf(Color(0xFF132E43), SpaceInk, Color(0xFF11152B)))
+private val VrDockSurface = Brush.verticalGradient(listOf(Color(0xFF213549), Color(0xFF101C2E)))
+private val VrCoverFrame = Brush.linearGradient(listOf(SpaceWhite, VrAccent, Color(0xFF85AEFF)))
+private val VrCoverShade = Brush.verticalGradient(
+    0f to Color.Transparent, .48f to Color.Transparent, 1f to Color(0x80030B14),
+)
+private val VrCaptionShade = Brush.verticalGradient(
+    .3f to Color.Transparent, .82f to Color(0xD0040B14), 1f to Color(0xFF040B14),
+)
 
 @Composable
 internal fun VrLibraryScreen(
@@ -65,7 +76,7 @@ internal fun VrLibraryScreen(
         onNavigate(target.page)
     }
 
-    BackHandler(enabled = inputEnabled) {
+    BackHandler(enabled = inputEnabled && !editing) {
         when {
             shelf != VrShelf.Store -> navigate(VrShelf.Store)
             !dockFocused -> dock.requestFocus()
@@ -75,7 +86,8 @@ internal fun VrLibraryScreen(
     SpaceUiTheme(physicalControllerConnected = true) {
         Column(
             Modifier.fillMaxSize().background(VrBackdrop).testTag("vr-library")
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = if (editing) LocalVrKeyboardInset.current else 0.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp)
                 .onPreviewKeyEvent { event ->
                     if (!inputEnabled || editing) return@onPreviewKeyEvent false
                     when {
@@ -93,7 +105,7 @@ internal fun VrLibraryScreen(
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (shelf == VrShelf.Settings) {
@@ -108,18 +120,14 @@ internal fun VrLibraryScreen(
                     }
                 }
             }
-            if (!editing) Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                VrButtonHint("A", stringResource(R.string.action_ok))
-                VrButtonHint("B", stringResource(R.string.action_back))
-                VrButtonHint("X", stringResource(R.string.setup_play_fake_menu))
-                if (shelf != VrShelf.Settings) VrButtonHint("Y", stringResource(R.string.nav_search))
-            }
+            if (editing) return@Column
+            VrPadHints(shelf = shelf)
             Row(
-                Modifier.widthIn(max = 900.dp).fillMaxWidth()
-                    .then(if (inputEnabled && !editing) Modifier.vrDockBounds() else Modifier)
+                Modifier.widthIn(max = 820.dp).fillMaxWidth()
+                    .then(if (inputEnabled) Modifier.vrDockBounds() else Modifier)
                     .onFocusChanged { dockFocused = it.hasFocus }.focusGroup()
-                    .background(VrPanel, RoundedCornerShape(26.dp))
-                    .border(1.dp, SpaceWhite.copy(.12f), RoundedCornerShape(26.dp))
+                    .background(VrDockSurface, RoundedCornerShape(28.dp))
+                    .border(1.dp, SpaceWhite.copy(.18f), RoundedCornerShape(28.dp))
                     .padding(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -135,7 +143,7 @@ internal fun VrLibraryScreen(
                     VrControl(
                         label = stringResource(label), icon = icon, selected = shelf == target,
                         modifier = Modifier.weight(if (target == VrShelf.Recent) 1.46f else 1f)
-                            .focusProperties { if (!editing) up = content }
+                            .focusProperties { up = content }
                             .then(if (shelf == target) Modifier.focusRequester(dock) else Modifier),
                         onClick = { if (shelf == target) content.requestFocus() else navigate(target) },
                     )
@@ -150,14 +158,6 @@ internal fun VrLibraryScreen(
 /** The library, details and queue all share VrContent.APP. Drain held keys between them. */
 internal fun resetVrPageInput() {
     if (VrSession.enabled.value && !VrSession.menuOpen.value) VrSession.resetInputOwner()
-}
-
-@Composable
-private fun VrButtonHint(button: String, label: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(button, color = VrAccent, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
-        Text(label, color = SpaceWhite, fontSize = 16.sp, lineHeight = 21.sp, maxLines = 1)
-    }
 }
 
 @Composable
@@ -203,12 +203,13 @@ private fun VrLibraryGrid(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val toolbarHeight = 48.dp
-        val gap = 10.dp
+        val gap = 14.dp
         val page = VrShelfPage.forGrid(games.size, maxWidth.value.toInt(),
             (maxHeight - toolbarHeight - gap).value.toInt(), focusedIndex)
         val slot = page.focusSlot(focusedIndex - page.start)
         val hasSession = showMinimizedQueue || state.activeSession != null
-        val showBrand = !editing && maxWidth >= (if (hasSession) 880.dp else 720.dp)
+        val selected = games.getOrNull(page.start + slot)
+        val titleSize = if (maxWidth >= 840.dp) 26.sp else 23.sp
         fun turnPage(offset: Int) {
             val next = (page.index + offset).coerceIn(0, page.pageCount - 1)
             if (next != page.index) focusedIndex = next * page.capacity
@@ -234,11 +235,6 @@ private fun VrLibraryGrid(
         ) {
             Row(Modifier.fillMaxWidth().height(toolbarHeight), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (showBrand) {
-                    Text("OpenNOW", fontSize = 22.sp, color = SpaceWhite, fontWeight = FontWeight.Bold)
-                    Text("VR", fontSize = 22.sp, color = VrAccent, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(4.dp))
-                }
                 val hint = stringResource(R.string.search_games)
                 if (editing) {
                     var hadFocus by remember { mutableStateOf(false) }
@@ -262,14 +258,28 @@ private fun VrLibraryGrid(
                             }
                         },
                     )
-                } else {
-                    VrControl(query.ifBlank { hint }, Icons.Outlined.Search,
-                        Modifier.weight(1f).testTag("vr-search")
-                            .then(if (page.size == 0) Modifier.focusRequester(content) else Modifier), surface = true) {
-                        onEditingChange(true)
-                    }
+                    VrKeyboardHints("搜索", Modifier.padding(start = 10.dp))
+                    return@Row
                 }
-                if (editing) return@Row
+                if (selected != null) {
+                    Box(Modifier.size(5.dp, 26.dp).background(VrAccent, CircleShape))
+                    Text(
+                        selected.title, Modifier.weight(1f).padding(start = 6.dp, end = 10.dp),
+                        color = SpaceWhite, fontSize = titleSize,
+                        lineHeight = 32.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                VrControl(
+                    query.ifBlank { hint }, Icons.Outlined.Search,
+                    Modifier.testTag("vr-search").then(
+                        if (selected == null) Modifier.weight(1f).focusRequester(content)
+                        else Modifier.widthIn(max = if (hasSession) 116.dp else 164.dp)
+                    ),
+                    iconOnly = selected != null && query.isEmpty(), surface = true,
+                ) {
+                    onEditingChange(true)
+                }
                 if (query.isNotEmpty()) {
                     VrControl(stringResource(R.string.search_clear), Icons.Outlined.Close, iconOnly = true) { search("") }
                 }
@@ -289,7 +299,7 @@ private fun VrLibraryGrid(
                 if (page.pageCount > 1) {
                     VrControl(stringResource(R.string.action_back), Icons.Outlined.ChevronLeft,
                         iconOnly = true, enabled = page.index > 0) { turnPage(-1) }
-                    Text("${page.index + 1}/${page.pageCount}", fontSize = 17.sp, color = SpaceWhite, maxLines = 1)
+                    Text("${page.index + 1} / ${page.pageCount}", fontSize = 18.sp, color = SpaceWhite, maxLines = 1)
                     VrControl(stringResource(R.string.action_next), Icons.Outlined.ChevronRight,
                         iconOnly = true, enabled = page.index + 1 < page.pageCount) { turnPage(1) }
                 }
@@ -314,7 +324,7 @@ private fun VrLibraryGrid(
                 }
             } else {
                 repeat(page.rows) { row ->
-                    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         repeat(page.columns) { col ->
                             val index = row * page.columns + col
                             if (index < page.size) {
@@ -325,7 +335,7 @@ private fun VrLibraryGrid(
                                         modifier = Modifier.weight(1f).fillMaxHeight()
                                             .then(if (index == slot) Modifier.focusRequester(content) else Modifier)
                                             .onFocusChanged { if (it.isFocused) focusedIndex = page.start + index }
-                                            .focusProperties { if (index + page.columns >= page.size) down = dock },
+                                            .focusProperties { if (!editing && index + page.columns >= page.size) down = dock },
                                     ) {
                                         focusedIndex = page.start + index
                                         viewModel.selectGame(game, if (shelf == VrShelf.Recent) StorePersonalRail.ContinuePlaying else null)
@@ -342,29 +352,37 @@ private fun VrLibraryGrid(
 
 @Composable
 private fun VrCover(game: GameInfo, favorite: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(15.dp)
     var focused by remember { mutableStateOf(false) }
     val interaction = rememberSpaceInteraction(focused, tile = true)
     val active = focused || interaction.hovered
-    val wide = (game.tvBannerUrl?.takeIf { it.isNotBlank() } ?: game.screenshotUrl)
-        ?.let { optimizedNvidiaImageUrl(it, 512) }
+    val wide = remember(game.tvBannerUrl, game.screenshotUrl) {
+        (game.tvBannerUrl?.takeIf { it.isNotBlank() } ?: game.screenshotUrl)
+            ?.let { optimizedNvidiaImageUrl(it, 512) }
+    }
+    val poster = remember(game.imageUrl, game.tvCardImageUrl) {
+        catalogCardImageUrl(game, tvProfile = true, requestWidth = 384)
+    }
     Box(
         modifier.then(interaction.modifier).onFocusChanged { focused = it.isFocused }
-            .border(if (active) 4.dp else 1.dp, if (active) VrAccent else SpaceWhite.copy(.18f), shape)
-            .clip(shape).background(VrPanel).hoverable(interaction.source)
+            .then(if (active) Modifier.border(4.dp, VrCoverFrame, shape)
+                else Modifier.border(1.dp, SpaceWhite.copy(.18f), shape))
+            .clip(shape).hoverable(interaction.source)
+            .semantics { if (focused) contentDescription = game.title }
             .clickable(interactionSource = interaction.source, indication = null, onClick = onClick),
     ) {
-        UrlImage(wide, Modifier.fillMaxSize(), fallbackUrl = catalogCardImageUrl(game, tvProfile = true, requestWidth = 384))
-        Box(Modifier.matchParentSize().background(
-            Brush.verticalGradient(.3f to Color.Transparent, .8f to Color(0xDA040B14), 1f to Color(0xFF040B14)),
-        ))
-        Text(game.title, modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 8.dp),
-            fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = SpaceWhite,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        UrlImage(wide, Modifier.fillMaxSize(), fallbackUrl = poster)
+        Box(Modifier.matchParentSize().background(if (focused) VrCoverShade else VrCaptionShade))
+        // The focused game's name moves to the header, leaving its artwork unobstructed.
+        if (!focused) {
+            Text(game.title, modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 13.dp, vertical = 9.dp),
+                fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = SpaceWhite,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (favorite) {
             Icon(Icons.Filled.Favorite, stringResource(R.string.store_favorites),
-                Modifier.align(Alignment.TopEnd).padding(8.dp).background(SpaceInk.copy(.8f), RoundedCornerShape(16.dp))
-                    .padding(5.dp).size(22.dp), tint = VrAccent)
+                Modifier.align(Alignment.TopEnd).padding(10.dp).background(SpaceInk.copy(.8f), CircleShape)
+                    .padding(5.dp).size(20.dp), tint = VrAccent)
         }
     }
 }

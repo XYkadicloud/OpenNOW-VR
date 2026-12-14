@@ -73,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.vrPadLabels
 import com.opencloudgaming.opennow.vr.vrControlsBounds
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1132,10 +1133,13 @@ internal fun StreamControlsPanel(
                                 onButtonTone()
                                 onControllerMouseAssistToggle()
                             },
-                            value = if (controllerMouseAssistEnabled) {
-                                stringResource(R.string.stream_panel_controller_mouse_summary)
-                            } else {
-                                onOffLabel(false)
+                            value = when {
+                                !controllerMouseAssistEnabled -> onOffLabel(false)
+                                VrSession.enabled.collectAsStateWithLifecycle().value -> {
+                                    val pad = vrPadLabels()
+                                    "${pad.a} 左键 · ${pad.b} 右键 · 左摇杆恢复手柄"
+                                }
+                                else -> stringResource(R.string.stream_panel_controller_mouse_summary)
                             },
                             description = stringResource(R.string.stream_panel_controller_mouse_description),
                         )

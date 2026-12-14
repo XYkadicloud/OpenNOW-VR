@@ -212,11 +212,7 @@ internal fun StreamKeyboardBar(
                 keyboardActions = KeyboardActions(onSend = { onEnter() }),
             )
             if (inVr) {
-                Text(
-                    "X 删除    Y 大小写\nB 收起    START 回车",
-                    color = VrAccent, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                )
+                VrKeyboardHints("回车", Modifier.padding(horizontal = 10.dp))
                 return@Row
             }
             TextButton(

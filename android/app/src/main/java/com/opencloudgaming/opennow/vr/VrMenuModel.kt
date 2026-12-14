@@ -242,7 +242,7 @@ object VrMenuModel {
         else -> 0f
     }
 
-    fun display(settings: VrSettings, id: VrMenuItemId): String = when (id) {
+    fun display(settings: VrSettings, id: VrMenuItemId, confirm: String = "A"): String = when (id) {
         VrMenuItemId.SCREEN_SCALE -> String.format(Locale.US, "%.1f x", settings.screenScale)
         VrMenuItemId.SCREEN_DISTANCE -> String.format(Locale.US, "%.1f m", settings.screenDistanceMeters)
         VrMenuItemId.BRIGHTNESS -> String.format(Locale.US, "%.2f", settings.brightness)
@@ -302,15 +302,13 @@ object VrMenuModel {
         VrMenuItemId.PASSTHROUGH_MIRROR -> if (settings.passthroughMirror) "开" else "关"
         VrMenuItemId.PASSTHROUGH_HEAD_LOCKED ->
             if (settings.passthroughHeadLocked) "固定在眼前" else "跟随幕布"
-        VrMenuItemId.RECENTER -> "按 A 执行"
         VrMenuItemId.STREAM_CONTROLS -> when (VrSession.content.value) {
-            VrContent.GAME -> "按 A 打开"
+            VrContent.GAME -> "按 $confirm 打开"
             VrContent.GAME_UI -> "请先关闭弹窗"
             VrContent.APP -> "串流时可用"
         }
-        VrMenuItemId.SCAN_QR -> "按 A 执行"
-        VrMenuItemId.RESET_DEFAULTS -> "按 A 执行"
-        VrMenuItemId.EXIT_VR -> "按 A 执行"
+        VrMenuItemId.RECENTER, VrMenuItemId.SCAN_QR,
+        VrMenuItemId.RESET_DEFAULTS, VrMenuItemId.EXIT_VR -> "按 $confirm 执行"
     }
 
     /**

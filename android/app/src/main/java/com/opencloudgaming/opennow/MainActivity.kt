@@ -440,6 +440,8 @@ class MainActivity : ComponentActivity() {
                 step()
                 delay(VrSession.settings.value.menuRepeatMs)
             }
+            // A disconnected pad cannot send the neutral report that releases stick ownership.
+            if (vrStick.key == direction) vrStick.reset()
         }
     }
 
@@ -489,6 +491,16 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         mascotActivity.onMotion(event)
+        // A DualShock touchpad can share the gamepad's device id. Its X/Y coordinates are
+        // pointer pixels, not stick values, and a touch must not cancel a pending trigger hold.
+        if (VrSession.enabled.value && !AndroidControllerInput.hasControllerSource(event.source) &&
+            (event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
+        ) {
+            if (!VrSession.menuOpen.value && VrSession.content.value == VrContent.GAME) {
+                NativeStreamInputRouter.dispatchVrGameMotion(event)
+            }
+            return true
+        }
         // The VR menu owns navigation even when an app dialog is visible underneath.
         if (VrSession.onMotionEvent(event)) return true
         if (VrSession.enabled.value) {
@@ -504,7 +516,7 @@ class MainActivity : ComponentActivity() {
                 event.getAxisValue(VrKeys.AXIS_RTRIGGER),
                 event.getAxisValue(VrKeys.AXIS_GAS),
             )
-            VrSession.onTriggerEvent(l2, r2)
+            VrSession.onTriggerEvent(l2, r2, event.deviceId)
             if (VrSession.content.value == VrContent.GAME) {
                 NativeStreamInputRouter.dispatchVrGameMotion(event)
             } else {
@@ -714,6 +726,7 @@ class MainActivity : ComponentActivity() {
         // VrSession is an app-wide singleton: drop the Activity-bound callbacks so they never
         // retain a destroyed Activity (both were registered in onCreate).
         if (!isChangingConfigurations) VrSession.setEnabled(false)
+        VrSession.detachPads()
         VrSession.requestCameraPermission = null
         VrSession.openStreamControls = null
         VrSession.sendGameKey = null
