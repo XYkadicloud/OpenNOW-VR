@@ -822,6 +822,7 @@ internal fun StreamControlsPanel(
     val doneFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     var page by remember { mutableStateOf(StreamControlsPage.Main) }
+    val inVr by VrSession.enabled.collectAsStateWithLifecycle()
     val compactHeight = LocalConfiguration.current.screenHeightDp < 480
     var expandedPanel by rememberSaveable { mutableStateOf(false) }
     var advancedControlsVisible by rememberSaveable { mutableStateOf(false) }
@@ -932,6 +933,7 @@ internal fun StreamControlsPanel(
         ) {
             when (currentPage) {
                 StreamControlsPage.StatusBar -> statusBarPageItems(
+                    inVr = inVr,
                     settings = settings,
                     statsVisible = statsVisible,
                     statusBarDragging = statusBarDragging,
@@ -1261,7 +1263,6 @@ internal fun StreamControlsPanel(
                 }
             }
             item {
-                val inVr by VrSession.enabled.collectAsStateWithLifecycle()
                 ControlActionRow(
                     label = if (inVr) "2D" else "进入 VR",
                     actionLabel = if (inVr) "返回 2D" else "进入",
@@ -2674,6 +2675,7 @@ private fun LazyListScope.mouseModePageItems(
 
 @OptIn(ExperimentalLayoutApi::class)
 private fun LazyListScope.statusBarPageItems(
+    inVr: Boolean,
     settings: AppSettings,
     statsVisible: Boolean,
     statusBarDragging: Boolean,
@@ -2689,7 +2691,7 @@ private fun LazyListScope.statusBarPageItems(
 ) {
     item {
         ControlSwitchRow(
-            label = stringResource(R.string.common_visible),
+            label = if (inVr) "右侧串流信息窗" else stringResource(R.string.common_visible),
             checked = statsVisible,
             onCheckedChange = {
                 onButtonTone()
@@ -2697,6 +2699,13 @@ private fun LazyListScope.statusBarPageItems(
             },
             value = onOffLabel(statsVisible),
         )
+    }
+    if (inVr) {
+        item {
+            Text("返回游戏后，右侧独立显示分辨率、延迟与解码信息。关闭后恢复原画面大小。",
+                color = TextMuted, modifier = Modifier.padding(8.dp))
+        }
+        return
     }
     item {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm)) {
@@ -2857,13 +2866,14 @@ private fun StreamAudioRow(audioMuted: Boolean, onToggle: () -> Unit) {
 
 @Composable
 private fun StreamStatusBarRow(settings: AppSettings, statsVisible: Boolean, onOpen: () -> Unit) {
+    val inVr by VrSession.enabled.collectAsStateWithLifecycle()
     ControlNavigationRow(
-        label = stringResource(R.string.stream_panel_status_bar),
+        label = if (inVr) "右侧串流信息窗" else stringResource(R.string.stream_panel_status_bar),
         onClick = {
             onOpen()
         },
-        value = if (!statsVisible) {
-            onOffLabel(false)
+        value = if (inVr || !statsVisible) {
+            onOffLabel(statsVisible)
         } else {
             stringResource(
                 R.string.stream_panel_status_bar_summary,

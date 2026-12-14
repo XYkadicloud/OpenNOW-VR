@@ -313,6 +313,8 @@ data class VrSettings(
      * viewers who prefer it; it is kept as an option rather than deleted.
      */
     val passthroughHeadLocked: Boolean = false,
+    /** Opt in independently of the phone's movable status bar. */
+    val showStreamMonitor: Boolean = false,
 ) {
     /** Clamps every numeric field into its declared range. Idempotent. */
     fun sanitized(): VrSettings = copy(

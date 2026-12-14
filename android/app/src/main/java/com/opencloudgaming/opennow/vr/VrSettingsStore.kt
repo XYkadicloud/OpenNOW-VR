@@ -21,6 +21,7 @@ class VrSettingsStore(context: Context) {
         gamepadDeadZone = prefs.getFloat(K_DEAD_ZONE, VrSettings.DEFAULT.gamepadDeadZone),
         menuRepeatMs = prefs.getLong(K_REPEAT, VrSettings.DEFAULT.menuRepeatMs),
         showStatus = prefs.getBoolean(K_STATUS, VrSettings.DEFAULT.showStatus),
+        showStreamMonitor = prefs.getBoolean(K_MONITOR, VrSettings.DEFAULT.showStreamMonitor),
         showCenterAlignmentLine = prefs.getBoolean(
             K_ALIGN_LINE, VrSettings.DEFAULT.showCenterAlignmentLine,
         ),
@@ -91,6 +92,7 @@ class VrSettingsStore(context: Context) {
             .putFloat(K_DEAD_ZONE, s.gamepadDeadZone)
             .putLong(K_REPEAT, s.menuRepeatMs)
             .putBoolean(K_STATUS, s.showStatus)
+            .putBoolean(K_MONITOR, s.showStreamMonitor)
             .putBoolean(K_ALIGN_LINE, s.showCenterAlignmentLine)
             .putBoolean(K_H_MIRROR, s.horizontalMirror)
             .putBoolean(K_V_FLIP, s.verticalFlip)
@@ -126,6 +128,7 @@ class VrSettingsStore(context: Context) {
         const val K_DEAD_ZONE = "gamepadDeadZone"
         const val K_REPEAT = "menuRepeatMs"
         const val K_STATUS = "showStatus"
+        const val K_MONITOR = "showStreamMonitor"
         const val K_ALIGN_LINE = "showCenterAlignmentLine"
         const val K_H_MIRROR = "horizontalMirror"
         const val K_V_FLIP = "verticalFlip"

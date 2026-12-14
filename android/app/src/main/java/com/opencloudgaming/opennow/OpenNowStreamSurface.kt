@@ -152,10 +152,15 @@ internal fun StreamScreen(
     var keyboardSyncedText by remember(session?.sessionId, vrInputActive) { mutableStateOf<String?>(null) }
     var audioMuted by remember { mutableStateOf(false) }
     var touchLayoutEditing by remember(gameLayoutKey, activeTouchLayout?.id) { mutableStateOf(false) }
-    var statusBarDragging by remember(session?.sessionId) { mutableStateOf(false) }
+    var statusBarDragging by remember(inVr, session?.sessionId) { mutableStateOf(false) }
     var streamGuideOpen by remember(session?.sessionId) { mutableStateOf(false) }
     var streamGuideStep by remember(session?.sessionId) { mutableStateOf(StreamGuideStep.OpenControls) }
-    var statsVisible by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
+    val vrPreferences by VrSession.settings.collectAsStateWithLifecycle()
+    var phoneStats by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
+    var monitor by remember(session?.sessionId, vrPreferences.showStreamMonitor) {
+        mutableStateOf(vrPreferences.showStreamMonitor)
+    }
+    val statsVisible = if (inVr) monitor else phoneStats
     val touchControlsShortcutEnabled = StreamStatusItem.TouchControls.enabledIn(state.settings)
     var touchControlsHidden by remember(session?.sessionId, statsVisible, touchControlsShortcutEnabled) { mutableStateOf(false) }
     var streamStats by remember { mutableStateOf(StreamRuntimeStats()) }
@@ -343,12 +348,18 @@ internal fun StreamScreen(
         }
     }
     fun toggleStats(persist: Boolean) {
-        statsVisible = !statsVisible
-        if (!statsVisible) {
+        val next = !statsVisible
+        if (inVr) {
+            monitor = next
+            if (persist) VrSession.updateSettings(VrSession.settings.value.copy(showStreamMonitor = next))
+        } else {
+            phoneStats = next
+            if (persist) viewModel.updateSettings(state.settings.copy(showStatsOnLaunch = next))
+        }
+        if (!next) {
             statusBarDragging = false
             statusDrag = Offset.Zero
         }
-        if (persist) viewModel.updateSettings(state.settings.copy(showStatsOnLaunch = statsVisible))
     }
     LaunchedEffect(state.remoteStatsToggleRequestToken) {
         if (state.remoteStatsToggleRequestToken > 0 && streamReady) toggleStats(persist = false)
@@ -985,7 +996,7 @@ internal fun StreamScreen(
                 statsVisible && statusMaxX > 0f &&
                 statusX in (statusMaxX * 0.25f)..(statusMaxX * 0.75f) && statusY < 48f
             ) 48 else 8
-            if (statsVisible && inVr && !streamOverlayOpen) {
+            if (statsVisible && inVr && streamReady && !streamOverlayOpen) {
                 // Only this rectangle is sampled for the side window. Keep transient phone
                 // notifications and touch controls out of it without taking gamepad focus.
                 VrStreamStatsPanel(
@@ -993,7 +1004,7 @@ internal fun StreamScreen(
                     targetFps = launchStreamSettings.fps,
                     modifier = Modifier.align(Alignment.CenterEnd).zIndex(2f),
                 )
-            } else if (statsVisible && (!inVr || statusBarDragging)) {
+            } else if (statsVisible && !inVr) {
                 StreamStatsPill(
                     streamStats = streamStats,
                     streamSettings = requestedStreamSettings,

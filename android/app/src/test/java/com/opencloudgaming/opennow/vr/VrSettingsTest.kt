@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VrSettingsTest {
+    @Test
+    fun streamMonitorIsOptInAndSurvivesOtherAdjustments() {
+        assertEquals(false, VrSettings.DEFAULT.showStreamMonitor)
+        val enabled = VrSettings.DEFAULT.copy(showStreamMonitor = true)
+        assertTrue(enabled.copy(screenScale = 2f).sanitized().showStreamMonitor)
+    }
+
 
     @Test
     fun defaultsAreInsideEveryDeclaredRange() {

@@ -186,8 +186,10 @@ internal fun VrWorkspace(window: Window, content: @Composable () -> Unit) {
                     observer.addOnDrawListener(listener)
                     try {
                         var ticks = 0
+                        var firstCapture = true
                         while (isActive) {
-                            delay(if (screen == VrContent.GAME) 250L else 40L)
+                            delay(if (screen == VrContent.GAME && !firstCapture) 250L else 40L)
+                            firstCapture = false
                             if (frames.dirty || ++ticks >= 12 || screen == VrContent.GAME) {
                                 frames.capture(window, screen)
                                 ticks = 0
