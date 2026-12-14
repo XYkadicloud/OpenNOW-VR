@@ -22,8 +22,8 @@ android {
         ndkVersion = "29.0.14206865"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
-            // OpenNOW-VR: the app ships an arm64-only VR APK; building one ABI halves CI time.
-            abiFilters 'arm64-v8a'
+            // Build the JNI bridge for the same architecture as the host APK.
+            abiFilters((System.getenv('OPENNOW_ABIS') ?: 'arm64-v8a').split(','))
         }
         externalNativeBuild.cmake {
             arguments "-DANDROID_STL=c++_static"

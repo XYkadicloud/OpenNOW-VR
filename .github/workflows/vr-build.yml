@@ -18,7 +18,13 @@ jobs:
   # upstream sources and hand it to the app job as an artifact. This is a SEPARATE Gradle build
   # (AGP 9.2.0 / Gradle 9.8.0) from the host app (AGP 9.4.0 / Gradle 9.8.2).
   cardboard-aar:
-    name: build-cardboard-sdk-aar
+    name: build-cardboard-sdk-aar (${{ matrix.abi }})
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    env:
+      OPENNOW_ABIS: ${{ matrix.abi }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -34,7 +40,7 @@ jobs:
           java-version: '17'
 
       - name: Install Android SDK packages for the Cardboard build
-        if: github.ref_name != 'feature/cardboard-2.6.6'
+        if: matrix.abi == 'x86_64' || github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -50,7 +56,7 @@ jobs:
       # services.gradle.org occasionally times out mid-download and the whole job goes red for
       # a reason unrelated to the code. Warm (and cache) the distribution with retries first.
       - name: Warm the Gradle distribution (retry transient download timeouts)
-        if: github.ref_name != 'feature/cardboard-2.6.6'
+        if: matrix.abi == 'x86_64' || github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -68,7 +74,7 @@ jobs:
           exit 1
 
       - name: Build sdk-debug.aar (assembleDebug, NOT release)
-        if: github.ref_name != 'feature/cardboard-2.6.6'
+        if: matrix.abi == 'x86_64' || github.ref_name != 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -82,7 +88,7 @@ jobs:
 
       # This branch keeps the same unmodified Cardboard sources as our v0.9.0 build.
       - name: Reuse the verified Cardboard 1.36.0 SDK for preview builds
-        if: github.ref_name == 'feature/cardboard-2.6.6'
+        if: matrix.abi == 'arm64-v8a' && github.ref_name == 'feature/cardboard-2.6.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -116,7 +122,7 @@ jobs:
       - name: Upload the AAR
         uses: actions/upload-artifact@v4
         with:
-          name: cardboard-sdk-aar
+          name: cardboard-sdk-aar-${{ matrix.abi }}
           path: third_party/cardboard/sdk/build/outputs/aar/sdk-debug.aar
           if-no-files-found: error
 
@@ -124,7 +130,12 @@ jobs:
     # Builds BOTH build types. The signed, R8-minified, non-debuggable release APK is the
     # artifact published as an official (Stable) version; the debug APK stays as a diagnostic
     # fallback. See docs/HANDOFF.md section 26.
-    name: vr-unit-tests-and-release-apk
+    name: vr-unit-tests-and-release-apk (${{ matrix.abi }})
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    if: ${{ !cancelled() }}
     needs: cardboard-aar
     runs-on: ubuntu-24.04
     defaults:
@@ -132,7 +143,7 @@ jobs:
         working-directory: android
     env:
       # Controls both Gradle abiFilters and the Rust NVST target list (build_nvst.py).
-      OPENNOW_ABIS: arm64-v8a
+      OPENNOW_ABIS: ${{ matrix.abi }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -151,7 +162,7 @@ jobs:
       - name: Set up Rust (single Android target)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: ${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}
 
       - name: Install Android SDK packages
         shell: bash
@@ -168,7 +179,7 @@ jobs:
       - name: Download the Cardboard SDK AAR
         uses: actions/download-artifact@v4
         with:
-          name: cardboard-sdk-aar
+          name: cardboard-sdk-aar-${{ matrix.abi }}
           path: android/app/libs
 
       - name: Normalize the AAR filename
@@ -270,8 +281,8 @@ jobs:
             find app/build/outputs/apk/release -maxdepth 1 -type f -printf '%f\n' >&2 || true
             exit 1
           }
-          cp -v "$DEBUG_APK" ../out/app-arm64-v8a-debug.apk
-          cp -v "$RELEASE_APK" ../out/app-arm64-v8a-release.apk
+          cp -v "$DEBUG_APK" ../out/app-${{ matrix.abi }}-debug.apk
+          cp -v "$RELEASE_APK" ../out/app-${{ matrix.abi }}-release.apk
           ls -la ../out
 
       # A green assembleRelease is not enough: an unsigned APK is un-installable, and an
@@ -284,10 +295,10 @@ jobs:
           APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort | tail -1)"
           echo "apksigner: $APKSIGNER"
           test -n "$APKSIGNER" || { echo 'FAIL: apksigner not found' >&2; exit 1; }
-          "$APKSIGNER" verify --verbose --print-certs ../out/app-arm64-v8a-release.apk
+          "$APKSIGNER" verify --verbose --print-certs ../out/app-${{ matrix.abi }}-release.apk
           AAPT="$(find "$SDK/build-tools" -name aapt -type f | sort | tail -1 || true)"
           if [ -n "$AAPT" ]; then
-            BADGING="$("$AAPT" dump badging ../out/app-arm64-v8a-release.apk)"
+            BADGING="$("$AAPT" dump badging ../out/app-${{ matrix.abi }}-release.apk)"
             echo "$BADGING" | grep -E '^package:'
             if echo "$BADGING" | grep -q 'application-debuggable'; then
               echo 'FAIL: release APK is still debuggable' >&2
@@ -314,31 +325,32 @@ jobs:
               with zipfile.ZipFile(path) as z:
                   libs = sorted(n for n in z.namelist() if n.startswith('lib/') and n.endswith('.so'))
               print(path, 'native libs:', libs)
-              if 'lib/arm64-v8a/libcardboard_sdk_jni.so' not in libs:
-                  sys.exit('FAIL: lib/arm64-v8a/libcardboard_sdk_jni.so missing from APK')
-              if 'lib/arm64-v8a/libGfxPluginCardboard.so' not in libs:
-                  sys.exit('FAIL: lib/arm64-v8a/libGfxPluginCardboard.so missing from APK')
+              import os
+              abi = os.environ['OPENNOW_ABIS']
+              for lib in ('cardboard_sdk_jni', 'GfxPluginCardboard', 'opennow_native', 'opennow_nvst', 'jingle_peerconnection_so'):
+                  if f'lib/{abi}/lib{lib}.so' not in libs:
+                      sys.exit(f'FAIL: lib/{abi}/lib{lib}.so missing from APK')
           PY
 
       - name: Upload the official release APK
         uses: actions/upload-artifact@v4
         with:
-          name: opennow-vr-release-arm64-v8a
-          path: out/app-arm64-v8a-release.apk
+          name: opennow-vr-release-${{ matrix.abi }}
+          path: out/app-${{ matrix.abi }}-release.apk
           if-no-files-found: error
 
       - name: Upload the debug APK (diagnostic fallback only)
         uses: actions/upload-artifact@v4
         with:
-          name: opennow-vr-debug-arm64-v8a
-          path: out/app-arm64-v8a-debug.apk
+          name: opennow-vr-debug-${{ matrix.abi }}
+          path: out/app-${{ matrix.abi }}-debug.apk
           if-no-files-found: error
 
       - name: Upload the unit test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vr-unit-test-report
+          name: vr-unit-test-report-${{ matrix.abi }}
           path: |
             android/app/build/reports/tests/testDebugUnitTest/
             android/app/build/test-results/testDebugUnitTest/
