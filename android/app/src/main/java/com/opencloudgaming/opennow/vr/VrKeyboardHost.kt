@@ -21,6 +21,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -39,6 +40,13 @@ import kotlinx.coroutines.awaitCancellation
 
 /** For input bars anchored to the bottom of the viewport (there are no IME insets in VR). */
 internal val LocalVrKeyboardInset = compositionLocalOf { 0.dp }
+
+/** A transient editor can close itself directly. In keyboard mode clearFocus() may immediately
+ * re-focus the only field in the window, so a zero IME inset is not a reliable dismissal event. */
+internal class VrEditorActions {
+    var finish: ((submit: Boolean) -> Unit)? = null
+}
+internal val LocalVrEditorActions = staticCompositionLocalOf<VrEditorActions?> { null }
 
 /**
  * Bind to the focused editor's real connection. A normal Android IME would be a separate,
@@ -64,14 +72,17 @@ internal fun VrKeyboardHost(content: @Composable () -> Unit) {
             }
         }
     }
+    val actions = remember { VrEditorActions() }
     InterceptPlatformTextInput(interceptor) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val target = editor.takeIf { enabled }
             val height = if (target != null) minOf(maxHeight * .45f, 218.dp) else 0.dp
-            CompositionLocalProvider(LocalVrKeyboardInset provides height, content = content)
+            CompositionLocalProvider(
+                LocalVrKeyboardInset provides height, LocalVrEditorActions provides actions, content = content,
+            )
             if (target != null) {
                 VrKeyboardPanel(
-                    target,
+                    target, actions,
                     Modifier.align(Alignment.BottomCenter).zIndex(1000f)
                         .widthIn(max = 640.dp).fillMaxWidth().height(height).vrKeyboardBounds(),
                 )
@@ -91,11 +102,18 @@ private class VrEditor(val connection: InputConnection, val action: Int) {
 }
 
 @Composable
-private fun VrKeyboardPanel(target: VrEditor, modifier: Modifier) {
+private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier: Modifier) {
     var layout by remember(target) { mutableStateOf(VrKeyboardLayout()) }
     val focus = LocalFocusManager.current
-    DisposableEffect(target, focus) {
-        fun submit() {
+    DisposableEffect(target, focus, actions) {
+        fun finish(submit: Boolean) {
+            // The stream field owns submission and cancellation. Never also dispatch an IME
+            // action here, which would send a second Enter to the remote game.
+            actions.finish?.let { it(submit); return }
+            if (!submit) {
+                focus.clearFocus(force = true)
+                return
+            }
             val action = target.action
             if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
                 target.connection.performEditorAction(action)
@@ -109,7 +127,7 @@ private fun VrKeyboardPanel(target: VrEditor, modifier: Modifier) {
                 VrKeyboardLayout.CASE -> layout = layout.toggleCase()
                 VrKeyboardLayout.PAGE, VrKeyboardLayout.LETTERS -> layout = layout.togglePage()
                 VrKeyboardLayout.ERASE -> target.delete()
-                VrKeyboardLayout.SUBMIT -> submit()
+                VrKeyboardLayout.SUBMIT -> finish(submit = true)
                 VrKeyboardLayout.SPACE -> target.connection.commitText(" ", 1)
                 else -> target.connection.commitText(key, 1)
             }
@@ -135,11 +153,11 @@ private fun VrKeyboardPanel(target: VrEditor, modifier: Modifier) {
                     true
                 }
                 VrKeys.BUTTON_START -> {
-                    if (up) submit()
+                    if (up) finish(submit = true)
                     true
                 }
                 VrKeys.BUTTON_B, VrKeys.BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                    if (up) focus.clearFocus(force = true)
+                    if (up) finish(submit = false)
                     true
                 }
                 else -> false // retain hardware keyboard input

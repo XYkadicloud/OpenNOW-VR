@@ -184,7 +184,8 @@ internal fun StreamScreen(
     var showTouchControlsWithPhysicalController by remember(session?.sessionId) { mutableStateOf(false) }
     var showTouchControlsWithPhysicalMouse by remember(session?.sessionId) { mutableStateOf(false) }
     var preferVirtualController by remember(session?.sessionId) { mutableStateOf(false) }
-    var physicalControllerPromptOpen by remember(session?.sessionId) { mutableStateOf(false) }
+    // A phone-only touch control prompt must never claim game input after a VR menu closes.
+    var physicalControllerPromptOpen by remember(session?.sessionId, inVr) { mutableStateOf(false) }
     var physicalControllerPromptHandled by remember(session?.sessionId) { mutableStateOf(false) }
     var physicalControllerPromptDoNotShowAgain by remember(session?.sessionId) { mutableStateOf(false) }
     val touchInputEnabled = !state.androidPictureInPictureActive
@@ -316,7 +317,7 @@ internal fun StreamScreen(
         controlsOpen = false
         exitConfirmOpen = false
         physicalControllerPromptOpen = false
-        inputModePromptOpen = null
+        if (!inVr) inputModePromptOpen = null
         keyboardOpen = true
     }
     val latestOpenStreamKeyboard by rememberUpdatedState(openStreamKeyboard)
@@ -336,7 +337,7 @@ internal fun StreamScreen(
         touchLayoutEditing = false
         exitConfirmOpen = false
         physicalControllerPromptOpen = false
-        inputModePromptOpen = null
+        if (!inVr) inputModePromptOpen = null
         if (streamGuideOpen && streamGuideStep == StreamGuideStep.OpenControls) {
             streamGuideStep = StreamGuideStep.PressDone
         }
@@ -365,7 +366,7 @@ internal fun StreamScreen(
         if (state.remoteStatsToggleRequestToken > 0 && streamReady) toggleStats(persist = false)
     }
     val streamOverlayOpen = controlsOpen || exitConfirmOpen || keyboardOpen || streamGuideOpen ||
-        physicalControllerPromptOpen || inputModePromptOpen != null || touchLayoutEditing || statusBarDragging
+        physicalControllerPromptOpen || (!inVr && inputModePromptOpen != null) || touchLayoutEditing || statusBarDragging
     androidx.compose.runtime.SideEffect {
         VrSession.setStreamContent(streamReady && session != null && state.activeSessionDecision == null, streamOverlayOpen)
     }
@@ -395,7 +396,7 @@ internal fun StreamScreen(
             streamGuideOpen -> dismissStreamGuide()
             exitConfirmOpen -> exitConfirmOpen = false
             keyboardOpen -> keyboardOpen = false
-            inputModePromptOpen != null -> inputModePromptOpen = null
+            !inVr && inputModePromptOpen != null -> inputModePromptOpen = null
             physicalControllerPromptOpen -> physicalControllerPromptOpen = false
             touchLayoutEditing -> touchLayoutEditing = false
             controlsOpen -> controlsOpen = false
@@ -607,7 +608,7 @@ internal fun StreamScreen(
         }
     }
 
-    LaunchedEffect(streamReady, streamOverlayOpen, streamGuideOpen, streamGuideStep, touchLayoutEditing) {
+    LaunchedEffect(streamReady, streamOverlayOpen, streamGuideOpen, streamGuideStep, touchLayoutEditing, inVr) {
         NativeStreamInputRouter.setStreamUiActive(streamReady && streamOverlayOpen)
         NativeStreamInputRouter.setSystemMenuHandler {
             openControls("input-shortcut")
@@ -654,6 +655,7 @@ internal fun StreamScreen(
     }
 
     LaunchedEffect(
+        inVr,
         physicalControllerConnected,
         touchControlsSuppressedByPhysicalController,
         streamGuideOpen,
@@ -669,7 +671,7 @@ internal fun StreamScreen(
             return@LaunchedEffect
         }
         if (
-            !tvProfile &&
+            !inVr && !tvProfile &&
             touchControlsSuppressedByPhysicalController &&
             !state.settings.androidPhysicalControllerPromptDismissed &&
             !physicalControllerPromptHandled &&
@@ -719,6 +721,7 @@ internal fun StreamScreen(
     }
 
     LaunchedEffect(
+        inVr,
         pendingInputModePrompt,
         streamGuideOpen,
         controlsOpen,
@@ -728,6 +731,9 @@ internal fun StreamScreen(
         touchLayoutEditing,
         statusBarDragging,
     ) {
+        // Composite pads may report a mouse interface. Keep the latest connection change
+        // for 2D without consuming the once-per-session prompt while a headset is active.
+        if (inVr) return@LaunchedEffect
         val prompt = pendingInputModePrompt ?: return@LaunchedEffect
         if (
             !streamGuideOpen &&
@@ -1194,7 +1200,7 @@ internal fun StreamScreen(
                     },
                 )
             }
-            inputModePromptOpen?.let { prompt ->
+            inputModePromptOpen?.takeUnless { inVr }?.let { prompt ->
                 StreamInputModeSwitchDialog(
                     prompt = prompt,
                     onStay = { inputModePromptOpen = null },

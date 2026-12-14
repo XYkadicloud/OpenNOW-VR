@@ -115,6 +115,16 @@ class VrStreamControlsInstrumentedTest {
         openKeyboardAndType()
     }
 
+    @Test fun backClosesTheStreamEditorWithoutSendingEnter() {
+        showPanel()
+        openKeyboardAndType()
+        pressKeyboardKey(VrKeys.BUTTON_B)
+        compose.waitUntil(5_000) { compose.runOnUiThread { VrSession.keyboardKey == null } }
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("软键盘").assertIsFocused()
+        compose.runOnIdle { assertTrue(submissions.isEmpty()) }
+    }
+
     @Test fun startHoldWithoutRepeatsOpensControlsThenKeyboardSubmitsAndCloses() {
         showPanel(startInGame = true)
         compose.onNodeWithTag("vr-stream-controls").assertDoesNotExist()

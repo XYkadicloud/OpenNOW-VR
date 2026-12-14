@@ -70,6 +70,8 @@ import androidx.compose.material.icons.rounded.Wifi1Bar
 import androidx.compose.material.icons.rounded.Wifi2Bar
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
@@ -106,7 +109,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
+import com.opencloudgaming.opennow.vr.LocalVrEditorActions
 import com.opencloudgaming.opennow.vr.VrSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -141,13 +144,22 @@ internal fun StreamKeyboardBar(
     }
     var clearConfirmationOpen by remember { mutableStateOf(false) }
     var neverAskAgain by remember { mutableStateOf(false) }
-    var vrKeyboardShown by remember { mutableStateOf(false) }
-    val vrInset = LocalVrKeyboardInset.current
-    // Zero is normal before the editor connects. B and START clear focus after their actions,
-    // so close the bar only when the connected keyboard disappears.
-    LaunchedEffect(inVr, vrInset) {
-        if (inVr && vrInset > 0.dp) vrKeyboardShown = true
-        else if (vrKeyboardShown) onDone()
+    val actions = LocalVrEditorActions.current
+    var focused by remember { mutableStateOf(false) }
+    var finished by remember(inVr) { mutableStateOf(false) }
+    val finish by rememberUpdatedState<(Boolean) -> Unit> { submit ->
+        if (!finished) {
+            finished = true
+            if (submit) onEnter()
+            onDone()
+        }
+    }
+    if (inVr && focused && actions != null) {
+        DisposableEffect(actions) {
+            val handler: (Boolean) -> Unit = { finish(it) }
+            actions.finish = handler
+            onDispose { if (actions.finish === handler) actions.finish = null }
+        }
     }
     LaunchedEffect(inVr) {
         if (inVr) {
@@ -185,7 +197,8 @@ internal fun StreamKeyboardBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(52.dp)
-                    .focusRequester(inputFocusRequester),
+                    .focusRequester(inputFocusRequester)
+                    .then(if (inVr) Modifier.onFocusChanged { focused = it.isFocused } else Modifier),
                 singleLine = true,
                 visualTransformation = transformation,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -209,7 +222,7 @@ internal fun StreamKeyboardBar(
                     autoCorrectEnabled = false,
                     imeAction = ImeAction.Send,
                 ),
-                keyboardActions = KeyboardActions(onSend = { onEnter() }),
+                keyboardActions = KeyboardActions(onSend = { if (inVr) finish(true) else onEnter() }),
             )
             if (inVr) {
                 VrKeyboardHints("回车", Modifier.padding(horizontal = 10.dp))

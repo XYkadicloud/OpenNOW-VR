@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
@@ -64,7 +66,13 @@ class VrStereoStatsInstrumentedTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val save = InstrumentationRegistry.getArguments().getString("saveStereo") == "true"
         fun capture(tag: String): Bitmap {
-            SystemClock.sleep(1450)
+            // Compose's test dispatcher drives the sampling coroutine. SurfaceTexture, PixelCopy
+            // and the GL thread still need real frames. Advancing only one clock loses the HUD.
+            repeat(20) {
+                compose.mainClock.advanceTimeBy(80L)
+                SystemClock.sleep(65L)
+            }
+            compose.waitForIdle()
             val bitmap = checkNotNull(automation.takeScreenshot())
             if (save) {
                 File(compose.activity.cacheDir, "stereo-" + tag + ".png").outputStream().use {
@@ -73,27 +81,49 @@ class VrStereoStatsInstrumentedTest {
             }
             return bitmap
         }
+        val monitor = compose.onNodeWithTag("vr-stream-stats")
+        monitor.assertIsDisplayed()
         val withPanel = capture("stats")
         compose.runOnIdle { show.value = false }
+        monitor.assertDoesNotExist()
         val videoOnly = capture("video")
         for (eye in 0..1) {
             val half = withPanel.width / 2
             val range = (eye * half) until (eye + 1) * half
-            fun redRight(image: Bitmap): Int = range.lastOrNull {
-                val pixel = image.getPixel(it, image.height / 2)
-                Color.red(pixel) > 145 && Color.green(pixel) < 95
-            } ?: error("No video frame for eye " + eye)
-            val edge = redRight(withPanel)
-            assertTrue("Game fills the space again when the panel closes", redRight(videoOnly) > edge)
-            var cyan = 0
-            for (x in edge + 1..range.last step 2) {
-                for (y in withPanel.height / 4 until withPanel.height * 3 / 4 step 2) {
-                    val pixel = withPanel.getPixel(x, y)
-                    if (Color.blue(pixel) > 150 && Color.green(pixel) > 110 &&
-                        Color.red(pixel) < Color.blue(pixel) - 55) cyan++
+            // Cardboard bottom-aligns the lenses. On 270 dpi landscape displays the
+            // optical centre can be hundreds of pixels below the display centre.
+            fun redRight(image: Bitmap): Int {
+                var right = -1
+                var count = 0
+                for (y in 0 until image.height step 3) {
+                    for (x in range step 3) {
+                        val pixel = image.getPixel(x, y)
+                        if (Color.red(pixel) > 145 && Color.green(pixel) < 95 && Color.blue(pixel) < 110) {
+                            count++
+                            right = maxOf(right, x)
+                        }
+                    }
                 }
+                assertTrue("Missing video frame for eye $eye", count > 500)
+                return right
             }
-            assertTrue("No side window to the right of eye " + eye, cyan > 10)
+            val edge = redRight(withPanel)
+            val fullEdge = redRight(videoOnly)
+            assertTrue("Eye $eye did not regain space after closing stats ($edge -> $fullEdge)", fullEdge > edge)
+            fun cyanCount(image: Bitmap): Int {
+                var count = 0
+                for (x in edge + 1..range.last step 2) {
+                    for (y in 0 until image.height step 2) {
+                        val pixel = image.getPixel(x, y)
+                        if (Color.blue(pixel) > 150 && Color.green(pixel) > 110 &&
+                            Color.red(pixel) < Color.blue(pixel) - 55) count++
+                    }
+                }
+                return count
+            }
+            val shown = cyanCount(withPanel)
+            val hidden = cyanCount(videoOnly)
+            assertTrue("Missing right monitor on eye $eye ($shown -> $hidden)", shown > hidden + 10)
         }
     }
 }
