@@ -87,9 +87,20 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     private var video: ProgramHandles? = null
 
     private var panelTextureId = 0
-    private var videoTextureId = 0
-    private var videoSurfaceTexture: SurfaceTexture? = null
-    private var videoSurface: Surface? = null
+    private class VideoTexture(val id: Int, val texture: SurfaceTexture, val surface: Surface) {
+        val pending = AtomicBoolean(false)
+
+        fun release(delete: Boolean) {
+            texture.setOnFrameAvailableListener(null)
+            surface.release()
+            texture.release()
+            if (delete) GLES20.glDeleteTextures(1, intArrayOf(id), 0)
+        }
+    }
+
+    private var directVideo: VideoTexture? = null
+    private var fallbackVideo: VideoTexture? = null
+    private var videoTextureId = 0 // Latched with stMatrix once for both eyes.
 
     // 360° background sphere state (see buildBackgroundMesh / drawBackground).
     private var bgPositionBuffer: FloatBuffer? = null
@@ -386,7 +397,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         uploadPanel()
         Log.d(
             TAG,
-            "onSurfaceCreated done: panelTextureId=$panelTextureId videoTextureId=$videoTextureId " +
+            "onSurfaceCreated done: panelTextureId=$panelTextureId direct=${directVideo?.id} fallback=${fallbackVideo?.id} " +
                 "vertexCount=$vertexCount",
         )
     }
@@ -440,26 +451,25 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // Camera work (start/stop, buffer size, updateTexImage) MUST happen on this GL thread.
         // onNewFrame runs exactly once per frame BEFORE both onDrawEye() calls.
         syncPassthrough()
-        if (VrVideoSurfaceRegistry.consumeFrameAvailable()) {
+        // Drain both queues across decoder transitions. Prefer the EGL frame if both arrived
+        // during the switch from direct presentation to sharpening/recording.
+        latchVideoFrame(directVideo)
+        latchVideoFrame(fallbackVideo)
+    }
+
+    private fun latchVideoFrame(source: VideoTexture?) {
+        if (source == null || !source.pending.compareAndSet(true, false)) return
+        try {
+            source.texture.updateTexImage()
+            source.texture.getTransformMatrix(stMatrix)
+            videoTextureId = source.id
+            hasVideoFrame = true
             if (!logFirstFrameAvailable) {
                 logFirstFrameAvailable = true
-                Log.d(TAG, "onNewFrame: FIRST video frame available from decoder")
+                Log.d(TAG, "onNewFrame: FIRST video frame texture=$videoTextureId")
             }
-            val texture = videoSurfaceTexture
-            if (texture != null) {
-                try {
-                    // updateTexImage() must run on the GL thread that created the SurfaceTexture.
-                    texture.updateTexImage()
-                    // SurfaceTexture.getTransformMatrix takes ONE argument on Android.
-                    texture.getTransformMatrix(stMatrix)
-                    hasVideoFrame = true
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "onNewFrame: updateTexImage() threw", e)
-                    hasVideoFrame = false
-                }
-            } else {
-                Log.w(TAG, "onNewFrame: frame available but videoSurfaceTexture is null")
-            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "onNewFrame: updateTexImage() failed for texture=${source.id}", e)
         }
     }
 
@@ -883,7 +893,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     override fun onRendererShutdown() {
         uiTexture.reset(delete = true)
         Log.d(TAG, "onRendererShutdown: releasing GL resources")
-        VrVideoSurfaceRegistry.clear()
+        VrVideoSurfaceRegistry.clear(this)
         // Stop the camera producer BEFORE tearing down the GL objects it feeds. release() posts a
         // stop to the camera thread and quits it; the stream's own camera recording can then take
         // the device back as soon as VR exits.
@@ -1052,45 +1062,56 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     }
 
     private fun setupVideoTexture() {
-        releaseVideoTexture()
-        if (video == null) {
-            // Without external-OES support the decoder must stay on the ordinary 2D surface.
-            VrVideoSurfaceRegistry.clear()
-            return
-        }
+        // Context recreation can reuse old texture names for unrelated objects in this context.
+        releaseVideoTexture(delete = false)
+        if (video == null) return
+        val direct = createVideoTexture() ?: return
+        directVideo = direct
+        val fallback = createVideoTexture()
+        fallbackVideo = fallback
+        VrVideoSurfaceRegistry.install(this, direct.surface, fallback?.let { VrFallbackTarget(it.texture, it.surface) })
+    }
+
+    private fun createVideoTexture(): VideoTexture? {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
-        videoTextureId = ids[0]
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextureId)
+        val id = ids[0]
+        if (id == 0) return null
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-        val texture = SurfaceTexture(videoTextureId)
-        // Only flips an AtomicBoolean. Do NOT post to the main looper: that would enqueue one
-        // message per decoded frame on the UI thread of a low-end device.
-        texture.setOnFrameAvailableListener { VrVideoSurfaceRegistry.markFrameAvailable() }
-        val output = Surface(texture)
-        videoSurfaceTexture = texture
-        videoSurface = output
-        VrVideoSurfaceRegistry.install(videoTextureId, texture, output)
+        var texture: SurfaceTexture? = null
+        var surface: Surface? = null
+        return try {
+            texture = SurfaceTexture(id)
+            surface = Surface(texture)
+            val source = VideoTexture(id, texture, surface)
+            texture.setOnFrameAvailableListener { source.pending.set(true) }
+            source
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Video texture creation failed for id=$id", e)
+            surface?.release()
+            texture?.release()
+            GLES20.glDeleteTextures(1, ids, 0)
+            null
+        }
     }
 
-    private fun releaseVideoTexture() {
-        videoSurface?.release()
-        videoSurface = null
-        videoSurfaceTexture?.release()
-        videoSurfaceTexture = null
-        if (videoTextureId != 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(videoTextureId), 0)
-            videoTextureId = 0
-        }
+    private fun releaseVideoTexture(delete: Boolean = true) {
+        VrVideoSurfaceRegistry.clear(this)
+        directVideo?.release(delete)
+        directVideo = null
+        fallbackVideo?.release(delete)
+        fallbackVideo = null
+        videoTextureId = 0
         hasVideoFrame = false
     }
 
     /**
-     * Creates a SECOND external-OES texture for the passthrough camera. It is deliberately
+     * Creates an independent external-OES texture for the passthrough camera. It is deliberately
      * separate from the decoder's video texture: two SurfaceTextures / producers must never share
      * one GL texture name or fight over updateTexImage(). The already-linked VIDEO program is
      * reused unchanged.
@@ -1098,7 +1119,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     private fun setupPassthroughTexture() {
         releasePassthroughTexture()
         if (video == null) return // no external-OES on this driver -> passthrough stays unavailable
-        // A driver that cannot create a SECOND external-OES SurfaceTexture must never kill the GL
+        // A driver that cannot create another external-OES SurfaceTexture must never kill the GL
         // thread. On any failure we release everything and leave ptTextureId == 0, so
         // drawPassthroughWindow() simply returns false and the original black / 360° background
         // takes over. This is part of the "passthrough failure is never fatal" contract.
@@ -1172,7 +1193,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         ptCamera = null
         ptSurface?.release()
         ptSurfaceTexture?.release()
-        releaseVideoTexture()
+        releaseVideoTexture(delete = false)
     }
 
     private fun syncPassthrough() {

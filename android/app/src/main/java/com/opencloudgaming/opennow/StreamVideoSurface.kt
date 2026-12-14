@@ -5,11 +5,13 @@ import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
-import com.opencloudgaming.opennow.vr.VrVideoSurfaceRegistry
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
+import com.opencloudgaming.opennow.vr.VrFallbackTarget
+import com.opencloudgaming.opennow.vr.VrVideoSurfaceRegistry
 import org.webrtc.EglBase
+import org.webrtc.EglRenderer
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
@@ -62,9 +64,56 @@ internal fun aspectFitStreamSurfaceSize(
         (frameHeight * scale).toInt().coerceIn(1, containerHeight)
 }
 
+/** Allocate a second EGL worker only for a VR session receiving non-opaque frames. */
+private class VrTextureSink(
+    private val sharedContext: EglBase.Context,
+    private val config: IntArray,
+    private val sharpness: StreamSharpnessGlDrawer?,
+) {
+    private var renderer: EglRenderer? = null
+    private var drawer: StreamSharpnessGlDrawer? = null
+    private var target: VrFallbackTarget? = null
+    private var released = false
+
+    @Synchronized
+    fun submit(output: VrFallbackTarget, frame: VideoFrame) {
+        if (released) return
+        try {
+            val egl = renderer ?: EglRenderer("OpenNOW-VR").also {
+                // GL objects belong to one render thread. Only share the decoder EGL context
+                // and mirror the live sharpening strength from the ordinary display drawer.
+                val vrDrawer = StreamSharpnessGlDrawer()
+                it.init(sharedContext, config, vrDrawer)
+                drawer = vrDrawer
+                renderer = it
+            }
+            drawer?.amount = sharpness?.amount ?: 0f
+            target = output
+            output.submit(egl, frame)
+        } catch (e: RuntimeException) {
+            // A failed optional EGL path must not take down the decoder or recording.
+            released = true
+            NativeInputDiagnostics.addRetained("vr-video", "VR texture output failed: ${e.message}")
+        }
+    }
+
+    /** WebRTC waits for the EGL thread here, on the same lifecycle worker as the 2D renderer. */
+    @Synchronized
+    fun release() {
+        released = true
+        val egl = renderer ?: return
+        egl.release()
+        target?.producerReleased(egl)
+        renderer = null
+        drawer = null
+        target = null
+    }
+}
+
 /** Owns separate surface producers so MediaCodec and EGL never connect to the same Surface. */
 class StreamVideoSurface(context: Context, private val hdr: Boolean, preferDirectSdr: Boolean = false) : FrameLayout(context), VideoSink {
     private val sdr = if (hdr) null else SurfaceViewRenderer(context)
+    private var vrTextureSink: VrTextureSink? = null
     private val direct = if (hdr || preferDirectSdr) SurfaceView(context) else null
     private val surfaces = listOfNotNull(direct, sdr)
     @Volatile private var textureRequired = !preferDirectSdr
@@ -157,6 +206,7 @@ class StreamVideoSurface(context: Context, private val hdr: Boolean, preferDirec
     fun init(context: EglBase.Context, events: RendererCommon.RendererEvents, config: IntArray,
         drawer: RendererCommon.GlDrawer) {
         this.events = events
+        if (sdr != null) vrTextureSink = VrTextureSink(context, config, drawer as? StreamSharpnessGlDrawer)
         sdr?.init(context, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 if (acceptingFrames) events.onFirstFrameRendered()
@@ -200,6 +250,7 @@ class StreamVideoSurface(context: Context, private val hdr: Boolean, preferDirec
             publishSize(frame.rotatedWidth, frame.rotatedHeight)
             recordingSink?.onFrame(frame)
             sdr.onFrame(frame)
+            VrVideoSurfaceRegistry.fallbackTarget()?.let { vrTextureSink?.submit(it, frame) }
         }
     }
 
@@ -247,6 +298,7 @@ class StreamVideoSurface(context: Context, private val hdr: Boolean, preferDirec
     internal fun release() {
         if (released) return
         released = true
+        vrTextureSink?.release()
         sdr?.release()
         post { visibility = GONE }
     }

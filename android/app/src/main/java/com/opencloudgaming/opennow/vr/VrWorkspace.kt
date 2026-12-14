@@ -59,6 +59,7 @@ internal class VrFrames {
     private val spare = AtomicReference<Bitmap?>()
     private val handler = Handler(Looper.getMainLooper())
     private var copying = false
+    private var copyErrors = 0
     @Volatile var generation = 0L
         private set
     @Volatile private var active = false
@@ -71,6 +72,7 @@ internal class VrFrames {
     fun activate(enabled: Boolean) {
         active = enabled
         generation++
+        copyErrors = 0
         pending.getAndSet(null)?.bitmap?.recycle()
         if (!enabled) spare.getAndSet(null)?.recycle()
         dirty = true
@@ -103,8 +105,16 @@ internal class VrFrames {
         val frame = VrUiFrame(bitmap, layout, content, generation)
         copying = true
         dirty = false
-        fun complete(success: Boolean) {
+        fun complete(success: Boolean, code: Int = -1) {
             copying = false
+            if (active && frame.generation == generation && view.hasWindowFocus() &&
+                view.width == w && view.height == h && VrSession.content.value == content) {
+                copyErrors = if (success) 0 else copyErrors + 1
+                if (copyErrors >= 16) {
+                    Log.w("VrWorkspace", "Failed to copy Activity surface (code=$code), returning to 2D")
+                    VrSession.setEnabled(false)
+                }
+            }
             if (!success || !active || generation != frame.generation || view.width != w || view.height != h ||
                 content != VrSession.content.value || !pending.compareAndSet(null, frame)) {
                 dirty = true
@@ -115,7 +125,7 @@ internal class VrFrames {
         // underlying decoder SurfaceView are separately composed by SurfaceFlinger.
         if (Build.VERSION.SDK_INT >= 26) {
             try {
-                PixelCopy.request(window, bitmap, { complete(it == PixelCopy.SUCCESS) }, handler)
+                PixelCopy.request(window, bitmap, { complete(it == PixelCopy.SUCCESS, it) }, handler)
             } catch (_: IllegalArgumentException) {
                 complete(false) // Window surface was replaced during rotation.
             }

@@ -3,7 +3,49 @@ package com.opencloudgaming.opennow.vr
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import com.opencloudgaming.opennow.DecoderSurfaceTarget
-import java.util.concurrent.atomic.AtomicBoolean
+import org.webrtc.EglRenderer
+import org.webrtc.VideoFrame
+
+/** The EGL producer has its own BufferQueue, independent of the direct MediaCodec output. */
+internal class VrFallbackTarget(private val texture: SurfaceTexture, private val surface: Surface) {
+    private var closed = false
+    private var producer: EglRenderer? = null
+    private var width = 0
+    private var height = 0
+
+    @Synchronized
+    fun submit(renderer: EglRenderer, frame: VideoFrame) {
+        // The previous stream view may still be releasing its EGL window on the lifecycle worker.
+        if (closed || (producer != null && producer !== renderer)) return
+        val w = frame.rotatedWidth
+        val h = frame.rotatedHeight
+        if (w <= 0 || h <= 0) return
+        if (producer == null || width != w || height != h) {
+            // Reconnect on resize. WebRTC queues release before creation on the same EGL thread.
+            producer?.releaseEglSurface {}
+            texture.setDefaultBufferSize(w, h)
+            renderer.createEglSurface(surface)
+            producer = renderer
+            width = w
+            height = h
+        }
+        renderer.onFrame(frame)
+    }
+
+    /** Called after EglRenderer.release() has finished tearing down the native window. */
+    @Synchronized
+    fun producerReleased(renderer: EglRenderer) {
+        if (producer === renderer) producer = null
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        // Cancel pending createEglSurface before the GL owner releases the Java Surface.
+        producer?.releaseEglSurface {}
+        producer = null
+    }
+}
 
 /**
  * Bridge between the streaming decoder and the VR GL thread.
@@ -16,56 +58,32 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Lifecycle rule: install()/clear() may be called from any thread, but updateTexImage() and
  * getTransformMatrix() MUST be called on the GL thread that created the SurfaceTexture.
  */
-/**
- * Module-internal on purpose: `target()` returns [DecoderSurfaceTarget], which is an `internal`
- * class in the host app. A public object may not expose an internal type in its public signature
- * (Kotlin compiler error "'public' function exposes its 'internal' return type"). All callers
- * (Streaming.kt, VrSession, VrTheaterRenderer, VrTheaterView, VrModeHost) are in the same Gradle
- * module, so `internal` visibility is sufficient.
- */
 internal object VrVideoSurfaceRegistry {
-    @Volatile private var target: DecoderSurfaceTarget? = null
-    @Volatile private var surfaceTexture: SurfaceTexture? = null
-    @Volatile private var surface: Surface? = null
-    @Volatile private var textureId: Int = 0
+    private class Targets(
+        val owner: VrTheaterRenderer,
+        val direct: DecoderSurfaceTarget,
+        val fallback: VrFallbackTarget?,
+    )
 
-    private val frameAvailable = AtomicBoolean(false)
+    @Volatile private var current: Targets? = null
 
-    val isActive: Boolean get() = target != null
+    val isActive: Boolean get() = current != null
+    fun target(): DecoderSurfaceTarget? = current?.direct
+    fun fallbackTarget(): VrFallbackTarget? = current?.fallback
 
-    fun target(): DecoderSurfaceTarget? = target
-
-    fun currentTexture(): SurfaceTexture? = surfaceTexture
-
-    fun currentTextureId(): Int = textureId
-
-    /** Called by the SurfaceTexture listener (decoder thread). */
-    fun markFrameAvailable() {
-        frameAvailable.set(true)
+    @Synchronized
+    fun install(owner: VrTheaterRenderer, direct: Surface, fallback: VrFallbackTarget?) {
+        if (!VrSession.enabled.value) return
+        current?.fallback?.close()
+        current = Targets(owner, DecoderSurfaceTarget(direct), fallback)
     }
 
-    /** Returns true at most once per newly available frame. */
-    fun consumeFrameAvailable(): Boolean = frameAvailable.compareAndSet(true, false)
-
-    /** Called from VrTheaterRenderer.onSurfaceCreated (GL thread). */
-    fun install(id: Int, texture: SurfaceTexture, output: Surface) {
-        clear()
-        textureId = id
-        surfaceTexture = texture
-        surface = output
-        target = DecoderSurfaceTarget(output)
-    }
-
-    /**
-     * Detaches the decoder target. Clearing here only drops references so the decoder immediately
-     * falls back to the normal 2D surface. VrTheaterRenderer owns the actual Surface /
-     * SurfaceTexture / GL texture release in releaseVideoTexture() / onRendererShutdown().
-     */
-    fun clear() {
-        target = null
-        surface = null
-        surfaceTexture = null
-        textureId = 0
-        frameAvailable.set(false)
+    /** Only a global VR exit may clear another renderer's targets. The GL owner releases them. */
+    @Synchronized
+    fun clear(owner: VrTheaterRenderer? = null) {
+        val previous = current ?: return
+        if (owner != null && owner !== previous.owner) return
+        current = null
+        previous.fallback?.close()
     }
 }
