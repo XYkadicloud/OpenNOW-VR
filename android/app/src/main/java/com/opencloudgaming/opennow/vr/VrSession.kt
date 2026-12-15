@@ -180,9 +180,10 @@ object VrSession {
     fun setEnabled(value: Boolean) {
         if (_enabled.value == value) return
         Log.d("VrSession", "setEnabled($value): toggling VR; router.vrEnabled=$value")
+        // Send releases to the same host slots that received the presses before changing modes.
+        resetInputOwner()
         _enabled.value = value
         router.vrEnabled = value
-        resetInputOwner()
         if (!value) {
             setMenuOpen(false)
             VrVideoSurfaceRegistry.clear()
