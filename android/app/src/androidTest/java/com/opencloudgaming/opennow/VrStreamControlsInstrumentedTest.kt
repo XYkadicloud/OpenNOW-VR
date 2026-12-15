@@ -114,6 +114,10 @@ class VrStreamControlsInstrumentedTest {
                 val event = gamepadEvent(key, action, downTime)
                 assertFalse(VrSession.onKeyEvent(event))
                 assertTrue(checkNotNull(VrSession.keyboardKey)(key, action, event.repeatCount))
+                if (action == KeyEvent.ACTION_UP && (key == VrKeys.BUTTON_B || key == VrKeys.BUTTON_START)) {
+                    // Do not wait for the text connection to be disposed on a later frame.
+                    assertTrue(VrSession.keyboardKey == null)
+                }
             }
         }
     }
@@ -186,6 +190,30 @@ class VrStreamControlsInstrumentedTest {
         }
     }
 
+    @Test fun windowLossIn2dBreaksTheEntryChordWithoutReleasingVrGamepads() {
+        compose.runOnUiThread {
+            val previous = VrSession.onInputOwnerChanged
+            var releases = 0
+            val now = SystemClock.uptimeMillis()
+            try {
+                VrSession.onInputOwnerChanged = { releases++ }
+                assertFalse(VrSession.onKeyEvent(gamepadEvent(VrKeys.BUTTON_L1, KeyEvent.ACTION_DOWN, now - 1)))
+                // L1 is released in another window and its UP never reaches this Activity.
+                VrSession.resetLocalInput()
+                assertFalse(VrSession.onKeyEvent(gamepadEvent(VrKeys.BUTTON_R1, KeyEvent.ACTION_DOWN, now)))
+                assertFalse(VrSession.enabled.value)
+                assertEquals(0, releases)
+                assertTrue(VrSession.onKeyEvent(gamepadEvent(VrKeys.BUTTON_L1, KeyEvent.ACTION_DOWN, now)))
+                assertTrue(VrSession.enabled.value)
+                assertEquals(1, releases)
+            } finally {
+                VrSession.onKeyEvent(gamepadEvent(VrKeys.BUTTON_L1, KeyEvent.ACTION_UP, now))
+                VrSession.onKeyEvent(gamepadEvent(VrKeys.BUTTON_R1, KeyEvent.ACTION_UP, now))
+                VrSession.onInputOwnerChanged = previous
+            }
+        }
+    }
+
     @Test fun switchingModesReleasesHeldButtonsUsingThePreviousHostSlot() {
         compose.runOnUiThread {
             val oldOwnerChanged = VrSession.onInputOwnerChanged
@@ -216,6 +244,14 @@ class VrStreamControlsInstrumentedTest {
             compose.onAllNodes(focusedGame).fetchSemanticsNodes().isNotEmpty()
         }
         awaitGameFocus()
+        compose.runOnIdle {
+            val decor = compose.activity.window.decorView
+            val focused = checkNotNull(decor.findFocus())
+            assertTrue(focused !== decor)
+            assertTrue(streamPointerCaptureTarget(decor, inVr = true) === focused)
+            assertTrue(decor.findFocus() === focused)
+        }
+        compose.onNodeWithTag("game").assertIsFocused()
         compose.runOnIdle { VrSession.setMenuOpen(true) }
         compose.onNode(focusedGame).assertDoesNotExist()
         compose.runOnIdle { VrSession.setMenuOpen(false) }

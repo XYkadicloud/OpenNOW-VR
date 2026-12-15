@@ -154,15 +154,19 @@ object VrSession {
         if (due != null) mainHandler.postAtTime(keyHold, due)
     }
 
-    /** Cancel. A focus loss may mean the OS never delivers a button-up event. */
     internal fun resetInputOwner() {
+        resetLocalInput()
+        onInputOwnerChanged?.invoke()
+    }
+
+    /** Even in 2D we track the entry chord. The OS may deliver its UP to a different window. */
+    internal fun resetLocalInput() {
         buttons.changeOwner()
         axesByPad.values.forEach { it.changeOwner(router.deadZone) }
         router.reset()
         router.editing = _editMode.value
         cancelTriggerHold()
         scheduleKeyHold()
-        onInputOwnerChanged?.invoke()
     }
 
     fun attach(context: Context) {

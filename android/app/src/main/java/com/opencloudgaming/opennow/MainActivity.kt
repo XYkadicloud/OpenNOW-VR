@@ -537,6 +537,11 @@ class MainActivity : ComponentActivity() {
     private fun requestExternalMousePointerCaptureIfNeeded(event: MotionEvent) =
         requestExternalMousePointerCaptureIfNeeded(source = event.source, deviceId = event.deviceId)
 
+    // Recheck the live state for queued requests and late grants, before Compose can recompose.
+    private fun vrBlocksStreamPointer() = vrBlocksStreamPointer(
+        VrSession.enabled.value, VrSession.menuOpen.value, VrSession.content.value,
+    )
+
     internal fun setExternalMousePointerCaptureEnabled(enabled: Boolean) {
         if (externalMousePointerCaptureEnabled == enabled) return
         externalMousePointerCaptureEnabled = enabled
@@ -555,7 +560,7 @@ class MainActivity : ComponentActivity() {
         fun canRequest(): Boolean =
             decorView.isAttachedToWindow && shouldRequestAndroidMousePointerCapture(
                 streamActive = streamSystemUiActive,
-                captureEnabled = externalMousePointerCaptureEnabled,
+                captureEnabled = externalMousePointerCaptureEnabled && !vrBlocksStreamPointer(),
                 windowFocused = decorView.hasWindowFocus(),
                 hasPointerCapture = AndroidPointerCapture.hasCapture(decorView),
                 mouseLikePointer = true,
@@ -576,13 +581,11 @@ class MainActivity : ComponentActivity() {
         val request = Runnable {
             pendingExternalMousePointerCapture = null
             if (!canRequest() || !hasPhysicalPointer()) return@Runnable
-            decorView.isFocusable = true
-            decorView.isFocusableInTouchMode = true
-            decorView.requestFocus()
+            val target = streamPointerCaptureTarget(decorView, VrSession.enabled.value)
             // Compose/SurfaceView can move focus to a descendant after capture starts. Refresh the
             // listener across the current tree so the focused child keeps forwarding deltas.
             AndroidPointerCapture.installRecursively(decorView, ::dispatchCapturedStreamPointer)
-            val result = runCatching { AndroidPointerCapture.request(decorView) }
+            val result = runCatching { AndroidPointerCapture.request(target) }
             // A grant arrives asynchronously. Keep high-rate motion from retrying while
             // that grant is in flight or the system is declining the request.
             nextExternalMousePointerCaptureRequestMs = SystemClock.uptimeMillis() + POINTER_CAPTURE_RETRY_INTERVAL_MS
@@ -755,8 +758,12 @@ class MainActivity : ComponentActivity() {
             cancelPendingExternalMousePointerCapture()
             // Pixel desktop and other freeform environments can intercept a shortcut after its
             // DOWN event (for example Alt+Tab), so no matching UP reaches this window.
-            if (VrSession.enabled.value) VrSession.resetInputOwner()
-            else NativeStreamInputRouter.releaseInputForLifecycle("window-focus-lost")
+            if (VrSession.enabled.value) {
+                VrSession.resetInputOwner()
+            } else {
+                VrSession.resetLocalInput()
+                NativeStreamInputRouter.releaseInputForLifecycle("window-focus-lost")
+            }
             if (startupDataReady) viewModel.releaseBoosteroidInput()
         } else if (streamSystemUiActive) {
             applyStreamSystemUi(true, force = true)
@@ -769,7 +776,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
-        if (hasCapture && (!streamSystemUiActive || !externalMousePointerCaptureEnabled || !hasWindowFocus())) {
+        if (hasCapture && (!streamSystemUiActive || !externalMousePointerCaptureEnabled ||
+                !hasWindowFocus() || vrBlocksStreamPointer())
+        ) {
             cancelExternalMousePointerCapture()
         }
         if (!streamSystemUiActive && !hasCapture) return
@@ -815,15 +824,9 @@ class MainActivity : ComponentActivity() {
         applyStreamSystemBars(active)
     }
 
-    /**
-     * Pointer capture is delivered to the focused view. The Activity retry path focuses and asks
-     * the decor view for capture, so that same view must own a forwarding listener; otherwise a
-     * Bluetooth mouse can be captured successfully while its events never reach the stream view.
-     */
+    /** Capture is delivered to the focused view, which can change while the request is pending. */
     private fun dispatchCapturedStreamPointer(event: MotionEvent): Boolean {
-        if (VrSession.enabled.value && (VrSession.menuOpen.value || VrSession.content.value != VrContent.GAME)) {
-            return true
-        }
+        if (vrBlocksStreamPointer()) return true
         if (!externalMousePointerCaptureEnabled ||
             !shouldRouteCapturedAndroidMousePointer(streamSystemUiActive, event.isMouseLikePointerEvent())
         ) {
@@ -1173,6 +1176,15 @@ internal fun shouldPeriodicallyEnforceStreamSystemUi(
     navigationBarsVisible: Boolean,
     pointerLockEnabled: Boolean,
 ): Boolean = streamActive && !panelExpanded && (pointerLockEnabled || !navigationBarsVisible)
+
+internal fun streamPointerCaptureTarget(decorView: View, inVr: Boolean): View {
+    // A focus request on the decor view would evict the VR gamepad's Compose focus target.
+    if (inVr) return decorView.findFocus() ?: decorView
+    decorView.isFocusable = true
+    decorView.isFocusableInTouchMode = true
+    decorView.requestFocus()
+    return decorView
+}
 
 internal fun shouldRouteCapturedAndroidMousePointer(
     streamActive: Boolean,

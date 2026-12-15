@@ -106,10 +106,23 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
     var layout by remember(target) { mutableStateOf(VrKeyboardLayout()) }
     val focus = LocalFocusManager.current
     DisposableEffect(target, focus, actions) {
+        lateinit var handle: (Int, Int, Int) -> Boolean
+        fun releaseKeyboard() {
+            if (VrSession.keyboardKey === handle) {
+                VrSession.keyboardKey = null
+                if (VrSession.enabled.value) VrSession.resetInputOwner()
+            }
+        }
         fun finish(submit: Boolean) {
             // The stream field owns submission and cancellation. Never also dispatch an IME
             // action here, which would send a second Enter to the remote game.
-            actions.finish?.let { it(submit); return }
+            actions.finish?.let {
+                // The editor connection may be disposed a frame after the game or menu gets
+                // focus. Release now so that late disposal cannot drop the next window's DOWN.
+                releaseKeyboard()
+                it(submit)
+                return
+            }
             if (!submit) {
                 focus.clearFocus(force = true)
                 return
@@ -132,7 +145,7 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
                 else -> target.connection.commitText(key, 1)
             }
         }
-        val handle: (Int, Int, Int) -> Boolean = { key, action, repeat ->
+        handle = { key, action, repeat ->
             val down = action == KeyEvent.ACTION_DOWN
             val up = action == KeyEvent.ACTION_UP
             when (key) {
@@ -165,12 +178,7 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
         }
         VrSession.keyboardKey = handle
         VrSession.resetInputOwner()
-        onDispose {
-            if (VrSession.keyboardKey === handle) {
-                VrSession.keyboardKey = null
-                if (VrSession.enabled.value) VrSession.resetInputOwner()
-            }
-        }
+        onDispose { releaseKeyboard() }
     }
     // This is a glyph atlas. The GL mesh clips each cell independently, so leave no
     // inter-cell padding here. The void between keys shows the actual scene behind them.

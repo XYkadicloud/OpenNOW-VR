@@ -1,12 +1,23 @@
 package com.opencloudgaming.opennow
 
 import android.view.MotionEvent
+import com.opencloudgaming.opennow.vr.VrContent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExternalMousePointerCaptureTest {
+    @Test
+    fun vrSettingsAndDialogsBlockPointerCaptureOnlyInVr() {
+        val dialog = VrContent.resolve(ready = true, overlay = false, dialog = true)
+        assertTrue(vrBlocksStreamPointer(inVr = true, menuOpen = true, content = VrContent.GAME))
+        assertTrue(vrBlocksStreamPointer(inVr = true, menuOpen = false, content = dialog))
+        assertTrue(vrBlocksStreamPointer(inVr = true, menuOpen = false, content = VrContent.APP))
+        assertFalse(vrBlocksStreamPointer(inVr = true, menuOpen = false, content = VrContent.GAME))
+        assertFalse(vrBlocksStreamPointer(inVr = false, menuOpen = true, content = dialog))
+    }
+
     @Test
     fun hidesDuplicateLocalPointerEvenWhenMouseLockIsDisabled() {
         assertTrue(shouldHideExternalMousePointer(streamReady = true, streamOverlayOpen = false))

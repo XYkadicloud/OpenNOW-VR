@@ -404,9 +404,11 @@ internal fun StreamScreen(
     }
     val streamKeyboardImeVisible = keyboardOpen && WindowInsets.ime.getBottom(density) > 0
     val directClickEnabled = state.settings.androidTouch.mouseDirectClick && touchInputEnabled
+    val vrMenuOpen by VrSession.menuOpen.collectAsStateWithLifecycle()
+    val vrContent by VrSession.content.collectAsStateWithLifecycle()
     val externalMousePointerCaptureActive = shouldEnableExternalMousePointerCapture(
         streamReady = streamReady,
-        streamOverlayOpen = streamOverlayOpen,
+        streamOverlayOpen = streamOverlayOpen || vrBlocksStreamPointer(inVr, vrMenuOpen, vrContent),
         pointerLockEnabled = state.settings.externalMousePointerLock,
         directClickEnabled = directClickEnabled,
     )
@@ -2020,6 +2022,10 @@ internal fun streamPinchZoomEnabled(
     touchMouseEnabled: Boolean,
     touchControllerVisible: Boolean,
 ): Boolean = touchMouseEnabled && !touchControllerVisible
+
+// VrContent.resolve maps a dialog over the stream to GAME_UI, independently of the settings menu.
+internal fun vrBlocksStreamPointer(inVr: Boolean, menuOpen: Boolean, content: VrContent): Boolean =
+    inVr && (menuOpen || content != VrContent.GAME)
 
 internal fun shouldEnableExternalMousePointerCapture(
     streamReady: Boolean,
