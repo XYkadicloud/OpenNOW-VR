@@ -143,6 +143,18 @@ internal fun ActiveSessionDecisionScreen(
     val decision = state.activeSessionDecision ?: return
     val active = decision.activeSession
     val activeGame = activeSessionGame(state, active)
+    val inVr by VrSession.enabled.collectAsStateWithLifecycle()
+    BackHandler(enabled = inVr, onBack = onCancel)
+    val cancelModifier = if (inVr) {
+        val cancelFocus = remember { FocusRequester() }
+        // The queue and this screen share VrContent.APP. Drain the launch press before
+        // focusing the action that leaves the existing session untouched.
+        LaunchedEffect(active.sessionId, decision.requestedGameTitle) {
+            resetVrPageInput()
+            requestFocusWithRetry(cancelFocus, initialDelayMs = 0)
+        }
+        Modifier.focusRequester(cancelFocus)
+    } else Modifier
     Column(
         Modifier
             .fillMaxSize()
@@ -196,7 +208,7 @@ internal fun ActiveSessionDecisionScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+                    TextButton(onClick = onCancel, modifier = cancelModifier) { Text(stringResource(R.string.action_cancel)) }
                     OutlinedButton(onClick = onReplaceSession) { Text(stringResource(R.string.stream_session_terminate_start)) }
                     Button(onClick = onResumeSession) { Text(stringResource(R.string.action_resume)) }
                 }
@@ -815,11 +827,14 @@ internal fun StreamControlsPanel(
     onButtonTone: () -> Unit,
     onEnterVr: () -> Unit,
     highlightDone: Boolean = false,
+    focusKeyboardOnOpen: Boolean = false,
     touchSettings: AndroidTouchSettings = settings.androidTouch,
     gameLayouts: (@Composable () -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val doneFocusRequester = remember { FocusRequester() }
+    val keyboardFocusRequester = remember { FocusRequester() }
+    var restoreKeyboardFocus by remember { mutableStateOf(focusKeyboardOnOpen) }
     val focusManager = LocalFocusManager.current
     var page by remember { mutableStateOf(StreamControlsPage.Main) }
     val inVr by VrSession.enabled.collectAsStateWithLifecycle()
@@ -835,9 +850,20 @@ internal fun StreamControlsPanel(
     BackHandler(enabled = page != StreamControlsPage.Main) {
         page = StreamControlsPage.Main
     }
-    LaunchedEffect(page) {
-        delay(120)
-        runCatching { doneFocusRequester.requestFocus() }
+    LaunchedEffect(page, inVr) {
+        if (!inVr) {
+            delay(120)
+            runCatching { doneFocusRequester.requestFocus() }
+            return@LaunchedEffect
+        }
+        resetVrPageInput()
+        // Touch controls provide their own back button and focus requester.
+        if (page == StreamControlsPage.TouchControls) return@LaunchedEffect
+        if (restoreKeyboardFocus && page == StreamControlsPage.Main) {
+            restoreKeyboardFocus = false
+            if (requestFocusWithRetry(keyboardFocusRequester, initialDelayMs = 0)) return@LaunchedEffect
+        }
+        requestFocusWithRetry(doneFocusRequester, initialDelayMs = 0)
     }
     Surface(
         modifier = Modifier
@@ -1008,7 +1034,7 @@ internal fun StreamControlsPanel(
                         OutlinedButton(
                             onClick = { onButtonTone(); onKeyboardOpen() },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).then(if (inVr) Modifier.focusRequester(keyboardFocusRequester) else Modifier),
                         ) { Text(stringResource(R.string.stream_panel_keyboard), maxLines = 1) }
                         OutlinedButton(
                             onClick = { onButtonTone(); onExit() },

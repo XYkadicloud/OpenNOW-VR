@@ -1332,7 +1332,7 @@ class NativeStreamClient(
         if (!hasReadyInputChannel()) {
             if (event.isGamepadMotionEvent()) {
                 if (canTrackPendingVrPad(vrGame)) {
-                    dispatchJoystick(event)
+                    dispatchJoystick(event, vrGame)
                     return true
                 }
                 NativeInputDiagnostics.controllerSample("controller.motion-not-ready.${event.deviceId}") {
@@ -1342,7 +1342,7 @@ class NativeStreamClient(
             return false
         }
         if (event.isGamepadMotionEvent()) {
-            return dispatchJoystick(event)
+            return dispatchJoystick(event, vrGame)
         }
         if (event.isMouseLikePointer()) {
             return dispatchMouseLikePointer(event)
@@ -4187,7 +4187,15 @@ class NativeStreamClient(
         }
     }
 
-    private fun dispatchJoystick(event: MotionEvent): Boolean {
+    private fun dispatchJoystick(event: MotionEvent, vrGame: Boolean): Boolean {
+        if (vrGame && event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val slot = controllerSlots[event.deviceId] ?: return true
+            if (slot == activeControllerId) {
+                releaseControllerMouseButtons()
+                clearPhysicalControllerInputState()
+            } else physicalGamepadStates[slot].reset()
+            return sendCurrentGamepadState(slot)
+        }
         val controllerId = controllerIdFor(event)
         activeControllerId = controllerId
         if (!physicalControllerActive) {
@@ -4198,7 +4206,7 @@ class NativeStreamClient(
         }
         physicalControllerConnected = true
         physicalControllerActive = true
-        val raw = event.rawGamepadAxes()
+        val raw = event.rawGamepadAxes(vrGame)
         val axes = AndroidGamepadAxisMapping.resolve(raw, event.axisAvailability())
         if (!physicalGamepadAxisLogged) {
             physicalGamepadAxisLogged = true
@@ -4236,7 +4244,7 @@ class NativeStreamClient(
         val leftY = physicalInputSettings.stickAxis(rawLeftY, leftScale, physicalInputSettings.invertStickY)
         val rightX = physicalInputSettings.stickAxis(rawRightX, rightScale, physicalInputSettings.invertStickX)
         val rightY = physicalInputSettings.stickAxis(rawRightY, rightScale, physicalInputSettings.invertStickY)
-        physicalHatButtons = if (axes.hatUsedAsLeftStick) 0 else event.hatDpadButtons()
+        physicalHatButtons = if (axes.hatUsedAsLeftStick) 0 else raw.hatDpadButtons()
         lastLeftTrigger = normalizeToUint8(lt)
         lastRightTrigger = normalizeToUint8(rt)
         // When left-stick mouse emulation is active, keep both sticks' deflection = 0 so the game
@@ -5386,10 +5394,8 @@ class NativeStreamClient(
             else -> 1
         }
 
-    private fun MotionEvent.hatDpadButtons(): Int {
+    private fun AndroidGamepadRawAxes.hatDpadButtons(): Int {
         var mask = 0
-        val hatX = getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hatY = getAxisValue(MotionEvent.AXIS_HAT_Y)
         if (hatY <= -0.5f) mask = mask or GamepadButtonMapping.DPAD_UP
         if (hatY >= 0.5f) mask = mask or GamepadButtonMapping.DPAD_DOWN
         if (hatX <= -0.5f) mask = mask or GamepadButtonMapping.DPAD_LEFT
@@ -5397,17 +5403,19 @@ class NativeStreamClient(
         return mask
     }
 
-    private fun MotionEvent.rawGamepadAxes(): AndroidGamepadRawAxes =
-        AndroidGamepadRawAxes(
-            x = getAxisValue(MotionEvent.AXIS_X),
-            y = getAxisValue(MotionEvent.AXIS_Y),
+    private fun MotionEvent.rawGamepadAxes(vrGame: Boolean): AndroidGamepadRawAxes {
+        val navigation = if (vrGame) VrSession.navigationAxes(deviceId) else null
+        return AndroidGamepadRawAxes(
+            x = navigation?.x ?: getAxisValue(MotionEvent.AXIS_X),
+            y = navigation?.y ?: getAxisValue(MotionEvent.AXIS_Y),
             z = getAxisValue(MotionEvent.AXIS_Z),
             rz = getAxisValue(MotionEvent.AXIS_RZ),
             rx = getAxisValue(MotionEvent.AXIS_RX),
             ry = getAxisValue(MotionEvent.AXIS_RY),
-            hatX = getAxisValue(MotionEvent.AXIS_HAT_X),
-            hatY = getAxisValue(MotionEvent.AXIS_HAT_Y),
+            hatX = navigation?.hatX ?: getAxisValue(MotionEvent.AXIS_HAT_X),
+            hatY = navigation?.hatY ?: getAxisValue(MotionEvent.AXIS_HAT_Y),
         )
+    }
 
     private fun MotionEvent.axisAvailability(): AndroidGamepadAxisAvailability {
         val cacheKey = deviceId

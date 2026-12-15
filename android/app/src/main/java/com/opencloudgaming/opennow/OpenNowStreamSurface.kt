@@ -117,6 +117,19 @@ import java.util.Locale
 import com.opencloudgaming.opennow.ui.theme.OpenNowPalette
 import kotlin.math.sqrt
 
+/** Direct shortcuts and phone keyboards return to the stream. VR menus keep their place. */
+internal enum class StreamKeyboardReturn {
+    Game, QuickMenu, FullMenu;
+
+    companion object {
+        fun resolve(inVr: Boolean, controlsOpen: Boolean, fullControls: Boolean) = when {
+            !inVr || !controlsOpen -> Game
+            fullControls -> FullMenu
+            else -> QuickMenu
+        }
+    }
+}
+
 @Composable
 internal fun StreamScreen(
     state: OpenNowUiState,
@@ -147,7 +160,8 @@ internal fun StreamScreen(
     }
     var controlsOpen by remember { mutableStateOf(false) }
     val inVr by VrSession.enabled.collectAsStateWithLifecycle()
-    var vrFullControls by remember(inVr, controlsOpen, session?.sessionId) { mutableStateOf(false) }
+    var vrFullControls by remember(inVr, session?.sessionId) { mutableStateOf(false) }
+    var keyboardReturn by remember(inVr, session?.sessionId) { mutableStateOf(StreamKeyboardReturn.Game) }
     var exitConfirmOpen by remember { mutableStateOf(false) }
     var keyboardOpen by remember { mutableStateOf(false) }
     // Never reuse a masked VR draft in the plain-text phone bar. Discarding this local snapshot
@@ -322,11 +336,19 @@ internal fun StreamScreen(
     val statusY = ((state.settings.streamStatsCustomY?.times(statusMaxY) ?: 0f) + statusDrag.y).coerceIn(0f, statusMaxY)
     val openStreamKeyboard = {
         NativeStreamInputRouter.setStreamUiActive(true)
+        if (!keyboardOpen) keyboardReturn = StreamKeyboardReturn.resolve(inVr, controlsOpen, vrFullControls)
         controlsOpen = false
         exitConfirmOpen = false
         physicalControllerPromptOpen = false
         if (!inVr) inputModePromptOpen = null
         keyboardOpen = true
+    }
+    val closeStreamKeyboard = {
+        keyboardOpen = false
+        if (inVr) {
+            controlsOpen = keyboardReturn != StreamKeyboardReturn.Game
+            vrFullControls = keyboardReturn == StreamKeyboardReturn.FullMenu
+        }
     }
     val latestOpenStreamKeyboard by rememberUpdatedState(openStreamKeyboard)
     val dismissStreamGuide = {
@@ -341,6 +363,8 @@ internal fun StreamScreen(
         // keyed effect below leaves a short window where native touch can forward the activating
         // gesture into the game or retarget its trailing event into the newly opened menu.
         NativeStreamInputRouter.setStreamUiActive(true)
+        if (!controlsOpen) vrFullControls = false
+        keyboardReturn = StreamKeyboardReturn.Game
         keyboardOpen = false
         touchLayoutEditing = false
         exitConfirmOpen = false
@@ -400,7 +424,7 @@ internal fun StreamScreen(
             }
             streamGuideOpen -> dismissStreamGuide()
             exitConfirmOpen -> exitConfirmOpen = false
-            keyboardOpen -> keyboardOpen = false
+            keyboardOpen -> closeStreamKeyboard()
             !inVr && inputModePromptOpen != null -> inputModePromptOpen = null
             physicalControllerPromptOpen -> physicalControllerPromptOpen = false
             touchLayoutEditing -> touchLayoutEditing = false
@@ -418,6 +442,7 @@ internal fun StreamScreen(
     }
     BackHandler(enabled = streamReady && inVr && controlsOpen && vrFullControls) {
         vrFullControls = false
+        keyboardReturn = StreamKeyboardReturn.Game
     }
     val client = remember {
         NativeStreamClient(
@@ -624,6 +649,12 @@ internal fun StreamScreen(
         NativeStreamInputRouter.setSystemBackHandler {
             handleStreamBack()
         }
+    }
+
+    // Moving between these overlays keeps VrContent.GAME_UI, so the previous panel's
+    // held button and stick repeat must be released explicitly before navigating the next.
+    LaunchedEffect(inVr, controlsOpen, vrFullControls, keyboardOpen, exitConfirmOpen) {
+        if (inVr && (controlsOpen || keyboardOpen || exitConfirmOpen)) resetVrPageInput()
     }
 
     LaunchedEffect(client, tvProfile, state.settings.controllerMouseAutoArmOnTv) {
@@ -1248,6 +1279,7 @@ internal fun StreamScreen(
             ) {
                 StreamControlsPanel(
                     gameTitle = panelTitle,
+                    focusKeyboardOnOpen = keyboardReturn == StreamKeyboardReturn.FullMenu,
                     status = (state.queuePosition?.let { "Queue $it" } ?: streamState).takeUnless(::shouldHideStreamStatusText),
                     settings = state.settings,
                     tvProfile = tvProfile,
@@ -1612,7 +1644,7 @@ internal fun StreamScreen(
                             }
                         },
                         onEsc = { client.sendKeyCode(KeyEvent.KEYCODE_ESCAPE) },
-                        onDone = { keyboardOpen = false },
+                        onDone = closeStreamKeyboard,
                     )
                 }
             }

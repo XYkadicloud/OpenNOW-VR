@@ -30,11 +30,13 @@ import java.io.File
 class VrStereoStatsInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val previousAspect = VrSession.videoAspect
+    private val previousSettings = VrSession.settings.value
 
     @After fun leaveVr() {
         compose.runOnUiThread {
             VrSession.setEnabled(false)
             VrSession.setStreamContent(false, false)
+            VrSession.updateSettings(previousSettings)
             VrSession.setVideoAspect((previousAspect * 10000).toInt(), 10000)
         }
     }
@@ -43,6 +45,9 @@ class VrStereoStatsInstrumentedTest {
 
     // A narrower stream also leaves part of the monitor in the straight-ahead field of view.
     @Test fun readOnlyMonitorAppearsBesideANarrowSurfaceInEachEye() = checkMonitor(wide = false)
+
+    @Test fun movingAndScalingTheCinemaMovesTheWholeMonitorInSingleEyePreview() =
+        checkMonitor(wide = true, mono = true)
 
     // Replace only the sensor sample on an emulator. Use the actual SDK projection, lens
     // distortion, production tracking, video surface and monitor texture for both eyes.
@@ -62,13 +67,18 @@ class VrStereoStatsInstrumentedTest {
         return centered
     }
 
-    private fun checkMonitor(wide: Boolean) {
+    private fun checkMonitor(wide: Boolean, mono: Boolean = false) {
         val show = mutableStateOf(true)
         val window = compose.activity.window
         compose.runOnUiThread {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
-            if (wide) VrSession.setVideoAspect(1680, 720) else VrSession.setVideoAspect(540, 1080)
+            if (mono) {
+                VrSession.updateSettings(VrSettings.DEFAULT.copy(viewerMode = VrViewerMode.SIMULATION,
+                    screenScale = .8f, screenDistanceMeters = 3.2f, zoomScale = 1f,
+                    headTrackingEnabled = false, backgroundEnabled = false))
+                VrSession.setVideoAspect(1376, 640)
+            } else if (wide) VrSession.setVideoAspect(1680, 720) else VrSession.setVideoAspect(540, 1080)
             VrSession.setStreamContent(true, false)
             VrSession.setEnabled(true)
         }
@@ -76,7 +86,7 @@ class VrStereoStatsInstrumentedTest {
             VrWorkspace(window) {
                 Box(Modifier.fillMaxSize()) {
                     if (show.value) VrStreamStatsPanel(
-                        StreamRuntimeStats(resolution = if (wide) "1680x720" else "540x1080", fps = 60, pingMs = 23,
+                        StreamRuntimeStats(resolution = if (mono) "1376x640" else if (wide) "1680x720" else "540x1080", fps = 60, pingMs = 23,
                             codec = "H265", bitrateKbps = 24500, gameFps = 90, receivedFps = 60,
                             decodedFps = 60, jitterMs = 2.1, packetLossPct = 0.12, decodeMs = 4.8),
                         targetFps = 60, modifier = Modifier.align(Alignment.CenterEnd),
@@ -113,6 +123,18 @@ class VrStereoStatsInstrumentedTest {
         }
         val monitor = compose.onNodeWithTag("vr-stream-stats")
         monitor.assertIsDisplayed()
+        if (mono) {
+            val near = measureSingleEye(capture("mono-near"))
+            compose.runOnIdle { VrSession.updateSettings(VrSession.settings.value.copy(screenDistanceMeters = 4.8f)) }
+            val far = measureSingleEye(capture("mono-far"))
+            compose.runOnIdle { VrSession.updateSettings(VrSession.settings.value.copy(screenScale = .55f)) }
+            val small = measureSingleEye(capture("mono-small"))
+            for (i in 0..1) {
+                assertTrue(far[i].height().toFloat() / near[i].height() in .60f.. .74f)
+                assertTrue(small[i].height().toFloat() / far[i].height() in .62f.. .75f)
+            }
+            return
+        }
         val withPanel = capture(if (wide) "wide-stats" else "stats")
         compose.runOnIdle { show.value = false }
         monitor.assertDoesNotExist()
@@ -172,6 +194,23 @@ class VrStereoStatsInstrumentedTest {
             val hidden = cyanCount(videoOnly)
             assertTrue("Missing right monitor on eye $eye ($shown -> $hidden)", shown > hidden + 10)
         }
+    }
+
+    private fun measureSingleEye(image: Bitmap): List<android.graphics.Rect> {
+        val game = android.graphics.Rect()
+        val stats = android.graphics.Rect()
+        for (y in 0 until image.height step 2) for (x in 0 until image.width step 2) {
+            val pixel = image.getPixel(x, y)
+            if (Color.red(pixel) > 145 && Color.green(pixel) < 95 && Color.blue(pixel) < 110) {
+                game.union(x, y, x + 1, y + 1)
+            } else if (Color.blue(pixel) > Color.red(pixel) + 16 && Color.green(pixel) > 12) {
+                stats.union(x, y, x + 1, y + 1)
+            }
+        }
+        assertTrue("Missing game or side panel: $game, $stats", game.height() > 80 && stats.height() > 70)
+        assertTrue("Monitor overlaps or clips: $game, $stats", stats.left > game.right && stats.right < image.width - 2)
+        assertTrue("Monitor taller than screen: $game, $stats", stats.height() <= game.height() * 1.1f)
+        return listOf(game, stats)
     }
 
     private fun assertFullMonitor(image: Bitmap) {

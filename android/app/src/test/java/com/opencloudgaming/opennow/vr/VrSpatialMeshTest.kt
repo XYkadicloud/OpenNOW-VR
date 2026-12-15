@@ -1,6 +1,7 @@
 package com.opencloudgaming.opennow.vr
 
 import kotlin.math.atan2
+import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,9 +103,10 @@ class VrSpatialMeshTest {
                 for (offset in listOf(-1f, 0f, 1f)) {
                     val p = VrScreenGeometry.build(scale, distance, offset, curve, aspect).positions
                     val m = VrMatrix4.identity()
-                    VrWindowGeometry.placeStats(m, -p[0], -p[2], offset)
-                    assertEquals(1f, m[0] * m[0] + m[2] * m[2], 1e-5f)
-                    assertTrue(m[13].isFinite())
+                    VrWindowGeometry.placeStats(m, -p[0], -p[2], offset, VrScreenGeometry.halfHeight(scale))
+                    assertEquals(m[5], hypot(m[0], m[2]), 1e-5f)
+                    assertEquals(hypot(p[0], p[2]), hypot(m[8], m[10]), 1e-5f)
+                    assertEquals(offset, m[13], 0f)
                     for (eye in listOf(-.04f, .04f)) {
                         val left = (monitor.indices step 3).minOf {
                             val x = m[0] * monitor[it] + m[8] * monitor[it + 2]
@@ -135,7 +137,7 @@ class VrSpatialMeshTest {
     }
 
     @Test
-    fun libraryDockAndMonitorExcludeAllFourOpaqueCorners() {
+    fun libraryDockQuickControlsAndMonitorExcludeAllFourOpaqueCorners() {
         val library = VrWindowLayout(2340, 1080, dock = VrCrop(390, 944, 1950, 1064),
             library = VrCrop(349, 0, 1991, 1080))
         val panels = meshes(library, VrContent.APP)
@@ -143,7 +145,8 @@ class VrSpatialMeshTest {
         val main = panels.first().positions
         assertTrue((main[4] - main[1]) / -main[2] > .70f)
         val stats = meshes(window.copy(stats = VrCrop(0, 0, 504, 640)), VrContent.GAME)
-        for (mesh in panels + stats) {
+        val controls = meshes(window.copy(controls = VrCrop(60, 80, 1060, 620, 44f)), VrContent.GAME_UI)
+        for (mesh in panels + stats + controls) {
             val uv = mesh.uv
             val v = 1 until uv.size step 2
             val top = v.minOf { uv[it] }
@@ -153,5 +156,21 @@ class VrSpatialMeshTest {
                 assertTrue(uv[i + 3] < uv[i + 1])
             }
         }
+    }
+
+    @Test fun monitorTracksMovingAndResizingTheCinemaAtTheReportedAspect() {
+        fun size(scale: Float, distance: Float): Float {
+            val p = VrScreenGeometry.build(scale, distance, .2f, .3f, 1376f / 640f).positions
+            val m = VrMatrix4.identity()
+            VrWindowGeometry.placeStats(m, -p[0], -p[2], .2f, VrScreenGeometry.halfHeight(scale))
+            val range = hypot(m[8], m[10])
+            assertEquals(.2f, m[13], 0f)
+            assertEquals(.92f * (p[4] - p[1]), m[5], 1e-5f)
+            return m[5] / range
+        }
+        val original = size(1f, 2.2f)
+        val smaller = size(.6f, 2.2f)
+        assertTrue(smaller < original * .75f)
+        assertTrue(size(.6f, 4.4f) < smaller * .55f)
     }
 }

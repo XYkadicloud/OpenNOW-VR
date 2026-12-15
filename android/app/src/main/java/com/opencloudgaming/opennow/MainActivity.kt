@@ -187,6 +187,9 @@ class MainActivity : ComponentActivity() {
         }
         VrSession.openStreamControls = NativeStreamInputRouter::openVrStreamControls
         VrSession.sendGameKey = NativeStreamInputRouter::dispatchVrGameKey
+        VrSession.onAxesCanceled = { deviceId ->
+            if (vrStick.cancel(deviceId)) vrRepeatJob?.cancel()
+        }
         VrSession.onInputOwnerChanged = {
             vrRepeatJob?.cancel()
             vrStick.reset()
@@ -340,8 +343,8 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         mascotActivity.onKey(event)
-        val controllerAlias = VrSession.enabled.value &&
-            (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU) &&
+        val controllerAlias = (VrSession.enabled.value || VrSession.drainingButtons) &&
+            vrShortcutKey(event.keyCode, controller = true) != event.keyCode &&
             AndroidControllerInput.isControllerEvent(event.source, event.deviceId)
         if (VrSession.enabled.value && event.isAndroidVolumeKey()) return super.dispatchKeyEvent(event)
         // Older pads send MENU/BACK for START/SELECT. Share the normalization with the
@@ -410,16 +413,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchVrStick(event: MotionEvent) {
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            vrStick.reset()
-            vrRepeatJob?.cancel()
-            return
-        }
         if (event.actionMasked != MotionEvent.ACTION_MOVE || !event.isControllerMotionEvent()) return
+        val axes = VrSession.navigationAxes(event.deviceId) ?: return
         if (!vrStick.update(
-                event.deviceId,
-                event.getAxisValue(VrKeys.AXIS_HAT_X), event.getAxisValue(VrKeys.AXIS_HAT_Y),
-                event.getAxisValue(VrKeys.AXIS_X), event.getAxisValue(VrKeys.AXIS_Y),
+                event.deviceId, axes.hatX, axes.hatY, axes.x, axes.y,
                 VrSession.settings.value.gamepadDeadZone,
             )
         ) return
@@ -516,7 +513,7 @@ class MainActivity : ComponentActivity() {
                 event.getAxisValue(VrKeys.AXIS_RTRIGGER),
                 event.getAxisValue(VrKeys.AXIS_GAS),
             )
-            VrSession.onTriggerEvent(l2, r2, event.deviceId)
+            if (event.actionMasked == MotionEvent.ACTION_MOVE) VrSession.onTriggerEvent(l2, r2, event.deviceId)
             if (VrSession.content.value == VrContent.GAME) {
                 NativeStreamInputRouter.dispatchVrGameMotion(event)
             } else {
@@ -730,6 +727,7 @@ class MainActivity : ComponentActivity() {
         VrSession.requestCameraPermission = null
         VrSession.openStreamControls = null
         VrSession.sendGameKey = null
+        VrSession.onAxesCanceled = null
         VrSession.onInputOwnerChanged = null
         vrRepeatJob?.cancel()
         externalMousePointerCaptureEnabled = false

@@ -81,7 +81,8 @@ internal class VrPadTracker {
             override fun onInputDeviceAdded(deviceId: Int) = refresh()
             override fun onInputDeviceChanged(deviceId: Int) = refresh()
             override fun onInputDeviceRemoved(deviceId: Int) {
-                if (deviceId in connected) disconnected(deviceId)
+                // Composite pads may emit real keys without a recognized controller family.
+                disconnected(deviceId)
                 refresh()
             }
         }

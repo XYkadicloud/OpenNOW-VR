@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.sp
 import com.opencloudgaming.opennow.ui.theme.OpenNowNumericStyle
 import com.opencloudgaming.opennow.ui.theme.tint
 import com.opencloudgaming.opennow.vr.vrStatsBounds
+import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_HEIGHT
+import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_RADIUS
+import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_WIDTH
 import java.util.Locale
 
 private const val MISSING = "—"
@@ -39,15 +42,15 @@ private const val MISSING = "—"
 @Composable
 internal fun VrStreamStatsPanel(stats: StreamRuntimeStats, targetFps: Int, modifier: Modifier = Modifier) {
     BoxWithConstraints(
-        modifier.widthIn(max = 252.dp).aspectRatio(252f / 320f)
+        modifier.widthIn(max = STATS_WIDTH.dp).aspectRatio(STATS_WIDTH.toFloat() / STATS_HEIGHT)
             .vrStatsBounds().testTag("vr-stream-stats"),
     ) {
-        // The renderer fixes the angular size. Scale the whole texture on short screens so
+        // The renderer sizes the physical panel. Scale the whole texture on short screens so
         // accessibility font scaling on the phone cannot push the bottom rows out of the crop.
         val width = constraints.maxWidth
         if (width < 2) return@BoxWithConstraints
-        CompositionLocalProvider(LocalDensity provides Density(width / 252f, 1f)) {
-            val shape = RoundedCornerShape(20.dp)
+        CompositionLocalProvider(LocalDensity provides Density(width.toFloat() / STATS_WIDTH, 1f)) {
+            val shape = RoundedCornerShape(STATS_RADIUS.dp)
             val gradient = Brush.verticalGradient(listOf(Color(0xFF163047), Color(0xFF0A1524)))
             Column(
                 modifier = Modifier.fillMaxSize().background(gradient, shape)

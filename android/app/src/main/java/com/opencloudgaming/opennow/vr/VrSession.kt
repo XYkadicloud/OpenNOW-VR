@@ -127,12 +127,16 @@ object VrSession {
 
     /** Activity-owned input state (held keys, repeat timers, remote buttons). */
     internal var onInputOwnerChanged: (() -> Unit)? = null
+    internal var onAxesCanceled: ((Int) -> Unit)? = null
     internal var openStreamControls: (() -> Boolean)? = null
     internal var sendGameKey: ((KeyEvent) -> Boolean)? = null
     internal var keyboardKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
     internal var layoutKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
 
     private val buttons = VrButtonOwnership()
+    internal val drainingButtons get() = buttons.isDraining
+    private val axesByPad = mutableMapOf<Int, VrNavigationAxes>()
+    internal fun navigationAxes(deviceId: Int): VrNavigationAxes? = axesByPad[deviceId]
     private var keyHoldAt: Long? = null
     private val keyHold = Runnable {
         keyHoldAt = null
@@ -153,6 +157,7 @@ object VrSession {
     /** Cancel. A focus loss may mean the OS never delivers a button-up event. */
     internal fun resetInputOwner() {
         buttons.changeOwner()
+        axesByPad.values.forEach { it.changeOwner(router.deadZone) }
         router.reset()
         router.editing = _editMode.value
         cancelTriggerHold()
@@ -166,8 +171,9 @@ object VrSession {
         syncRouter()
         detachPads()
         stopWatchingPads = pads.watch(context) { deviceId ->
+            buttons.disconnect(deviceId)
+            cancelAxes(deviceId)
             router.onDisconnect(deviceId)
-            if (triggerOwner == deviceId) cancelTriggerHold()
             scheduleKeyHold()
         }
     }
@@ -185,6 +191,7 @@ object VrSession {
         _enabled.value = value
         router.vrEnabled = value
         if (!value) {
+            axesByPad.clear()
             setMenuOpen(false)
             VrVideoSurfaceRegistry.clear()
         }
@@ -257,9 +264,15 @@ object VrSession {
         val game = active && !_menuOpen.value && _content.value == VrContent.GAME
         if (!active && !isGamepadSource(event.source) && !buttons.isDraining) return false
         if (buttons.consume(
-                event.deviceId, key, action, event.repeatCount,
+                event.deviceId, shortcutKey, action, event.repeatCount,
                 track = active || key == VrKeys.BUTTON_L1 || key == VrKeys.BUTTON_R1,
-                localUi = active && !game && !_menuOpen.value, canceled = event.isCanceled,
+                localUi = active && (!game || shortcutKey == VrKeys.BACK),
+                canceled = event.isCanceled, downTime = event.downTime,
+                cancelPrevious = {
+                    router.onKey(shortcutKey, VrKeys.ACTION_UP, isGamepad = true, timeMs = event.eventTime,
+                        gameActive = game, deviceId = event.deviceId, canceled = true)
+                    scheduleKeyHold()
+                },
             )
         ) return true
         if (!active && !isGamepadSource(event.source)) return false
@@ -279,25 +292,48 @@ object VrSession {
         return consumed || wasOpen
     }
 
+    private fun cancelAxes(deviceId: Int) {
+        axesByPad.remove(deviceId)
+        router.cancelAxes(deviceId)
+        if (triggerOwner == deviceId) cancelTriggerHold()
+        onAxesCanceled?.invoke(deviceId)
+    }
+
     fun onMotionEvent(event: MotionEvent): Boolean {
         if (!_enabled.value) return false
-        if (event.actionMasked == MotionEvent.ACTION_MOVE && isGamepadSource(event.source)) {
-            pads.onAxes(
-                event.deviceId, event.getAxisValue(VrKeys.AXIS_X), event.getAxisValue(VrKeys.AXIS_Y),
-                event.getAxisValue(VrKeys.AXIS_HAT_X), event.getAxisValue(VrKeys.AXIS_HAT_Y),
-                router.deadZone,
-            )
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            cancelAxes(event.deviceId)
+            return router.menuOpen || _content.value != VrContent.GAME
+        }
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return router.menuOpen
+        val axes = axesByPad.getOrPut(event.deviceId) { VrNavigationAxes() }
+        // Android batches joystick events. A quick release and re-press can put the only
+        // neutral sample inside the history. Do not replay historical moves to the new UI.
+        if (axes.waitingForCenter) {
+            for (i in 0 until event.historySize) {
+                axes.update(
+                    event.getHistoricalAxisValue(VrKeys.AXIS_X, i), event.getHistoricalAxisValue(VrKeys.AXIS_Y, i),
+                    event.getHistoricalAxisValue(VrKeys.AXIS_HAT_X, i), event.getHistoricalAxisValue(VrKeys.AXIS_HAT_Y, i),
+                    router.deadZone,
+                )
+            }
+        }
+        axes.update(
+            event.getAxisValue(VrKeys.AXIS_X), event.getAxisValue(VrKeys.AXIS_Y),
+            event.getAxisValue(VrKeys.AXIS_HAT_X), event.getAxisValue(VrKeys.AXIS_HAT_Y), router.deadZone,
+        )
+        if (isGamepadSource(event.source)) {
+            pads.onAxes(event.deviceId, axes.x, axes.y, axes.hatX, axes.hatY, router.deadZone)
         }
         // No source gate while the VR menu is open: some pads report axes from a keyboard-ish
         // source, which used to make the left stick silently do nothing.
         if (!router.menuOpen) return false
-        val x = event.getAxisValue(VrKeys.AXIS_X)
-        val y = event.getAxisValue(VrKeys.AXIS_Y)
         // A lot of Bluetooth pads send the physical D-pad as AXIS_HAT_Y, not KEYCODE_DPAD_*.
         // Since MainActivity deliberately stops forwarding generic motion to the 2D Compose UI
         // while VR is on, those events must be handled HERE or the D-pad looks completely dead.
-        val hat = router.onHat(event.getAxisValue(VrKeys.AXIS_HAT_Y))
-        val command = if (hat is VrCommand.MoveSelection) hat else router.onAxis(x, y, event.eventTime)
+        val hat = router.onHat(axes.hatY, event.deviceId)
+        val command = if (kotlin.math.abs(axes.hatY) >= .5f || kotlin.math.abs(axes.hatX) >= .5f) hat
+            else router.onAxis(axes.x, axes.y, event.eventTime, event.deviceId)
         return handle(command)
     }
 

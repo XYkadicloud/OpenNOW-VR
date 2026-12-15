@@ -1,8 +1,11 @@
 package com.opencloudgaming.opennow
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.SideEffect
@@ -11,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -26,16 +30,23 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.platform.app.InstrumentationRegistry
 import com.opencloudgaming.opennow.vr.VrContent
 import com.opencloudgaming.opennow.vr.VrKeyboardHost
 import com.opencloudgaming.opennow.vr.VrKeys
 import com.opencloudgaming.opennow.vr.VrSession
+import com.opencloudgaming.opennow.vr.VrVideoSurfaceRegistry
+import com.opencloudgaming.opennow.vr.VrViewerMode
+import com.opencloudgaming.opennow.vr.VrWorkspace
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 
 class VrStreamControlsInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -115,6 +126,64 @@ class VrStreamControlsInstrumentedTest {
         pressKeyboardKey(VrKeys.BUTTON_A)
         compose.waitUntil(5_000) { draft.value.text.isNotEmpty() }
         compose.runOnIdle { assertEquals("q", draft.value.text) }
+    }
+
+    @Test fun monocularQuickPanelClipsTheActivityBehindItsRoundedCorners() {
+        val saved = VrSession.settings.value
+        val window = compose.activity.window
+        try {
+            compose.runOnUiThread {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+                VrSession.updateSettings(saved.copy(viewerMode = VrViewerMode.SIMULATION,
+                    headTrackingEnabled = false, backgroundEnabled = false, passthroughEnabled = false))
+                VrSession.setStreamContent(ready = true, overlayOpen = true)
+                VrSession.setEnabled(true)
+            }
+            compose.setContent {
+                VrWorkspace(window) {
+                    // PixelCopy includes the Activity behind the rounded Compose shape. A rectangular
+                    // GL mesh would leak four bright magenta wedges into the black theatre.
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Magenta),
+                        contentAlignment = Alignment.Center) {
+                        VrStreamControls(
+                            gameTitle = "OpenNOW VR", stats = StreamRuntimeStats(fps = 60, pingMs = 23, bitrateKbps = 24500),
+                            statsVisible = false, onKeyboard = {}, onStatsToggle = {}, onFullControls = {}, onResume = {},
+                        )
+                    }
+                }
+            }
+            compose.waitUntil(10_000) { VrVideoSurfaceRegistry.target()?.surface?.isValid == true }
+            compose.onNodeWithText("软键盘").assertIsFocused()
+            // Both the Compose capture loop and the real GL thread must advance.
+            repeat(20) {
+                compose.mainClock.advanceTimeBy(80L)
+                SystemClock.sleep(65L)
+            }
+            compose.waitForIdle()
+            val frame = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+            if (InstrumentationRegistry.getArguments().getString("saveStereo") == "true") {
+                File(compose.activity.cacheDir, "quick-controls.png").outputStream().use {
+                    assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            var cyan = 0
+            var magenta = 0
+            for (y in 0 until frame.height step 2) {
+                for (x in 0 until frame.width step 2) {
+                    val pixel = frame.getPixel(x, y)
+                    if (Color.blue(pixel) > 175 && Color.green(pixel) > 155 && Color.red(pixel) < 145) cyan++
+                    if (Color.red(pixel) > 210 && Color.blue(pixel) > 210 && Color.green(pixel) < 45) magenta++
+                }
+            }
+            assertTrue("Missing focused quick action", cyan > 50)
+            assertTrue("Activity leaked around the quick panel ($magenta samples)", magenta < 15)
+        } finally {
+            compose.runOnUiThread {
+                VrSession.setEnabled(false)
+                VrSession.updateSettings(saved)
+            }
+        }
     }
 
     @Test fun switchingModesReleasesHeldButtonsUsingThePreviousHostSlot() {
@@ -218,5 +287,42 @@ class VrStreamControlsInstrumentedTest {
         compose.onNodeWithText("性能统计 · 开").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         compose.onNodeWithText("完整串流菜单").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         compose.runOnIdle { assertTrue(fullControlsOpened) }
+    }
+
+    @Test fun passthroughUsesTheSharedPermissionAndKeepsFocusOnTheQuickPanel() {
+        val saved = VrSession.settings.value
+        val previousRequest = VrSession.requestCameraPermission
+        var permissionRequests = 0
+        try {
+            compose.runOnUiThread {
+                VrSession.requestCameraPermission = { permissionRequests++ }
+                VrSession.updateSettings(saved.copy(passthroughEnabled = false))
+            }
+            showPanel()
+            fun press(label: String, key: Key) {
+                compose.onNodeWithText(label).assertIsFocused().performKeyInput { pressKey(key) }
+            }
+            press("软键盘", Key.DirectionDown)
+            press("性能统计 · 关", Key.DirectionDown)
+            press("完整串流菜单", Key.DirectionRight)
+            press("摄像头透视 · 关", Key.DirectionCenter)
+            compose.runOnIdle {
+                assertTrue(VrSession.settings.value.passthroughEnabled)
+                assertEquals(1, permissionRequests)
+            }
+            press("摄像头透视 · 开", Key.DirectionCenter)
+            compose.onNodeWithText("摄像头透视 · 关").assertIsFocused()
+            compose.runOnIdle {
+                assertFalse(VrSession.settings.value.passthroughEnabled)
+                assertEquals(1, permissionRequests)
+                assertEquals(VrContent.GAME_UI, VrSession.content.value)
+            }
+        } finally {
+            compose.runOnUiThread {
+                VrSession.requestCameraPermission = null
+                VrSession.updateSettings(saved)
+                VrSession.requestCameraPermission = previousRequest
+            }
+        }
     }
 }

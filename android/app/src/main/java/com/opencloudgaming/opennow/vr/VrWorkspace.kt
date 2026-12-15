@@ -6,6 +6,8 @@ import android.graphics.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -37,7 +39,7 @@ internal enum class VrRegion { DOCK, KEYBOARD, CONTROLS, DIALOG, STATS, LIBRARY 
 internal fun Modifier.vrStatsBounds() = vrBounds(VrRegion.STATS)
 internal fun Modifier.vrDockBounds() = vrBounds(VrRegion.DOCK)
 internal fun Modifier.vrKeyboardBounds() = vrBounds(VrRegion.KEYBOARD)
-internal fun Modifier.vrControlsBounds() = vrBounds(VrRegion.CONTROLS)
+internal fun Modifier.vrControlsBounds(cornerRadius: Dp = 0.dp) = vrBounds(VrRegion.CONTROLS, cornerRadius)
 internal fun Modifier.vrDialogBounds() = vrBounds(VrRegion.DIALOG)
 
 /** Give the two rows a taller source image, independent of a wide phone's aspect ratio.
@@ -58,8 +60,9 @@ internal fun VrLibraryViewport(expanded: Boolean, content: @Composable () -> Uni
     }
 }
 
-private fun Modifier.vrBounds(region: VrRegion) = composed {
+private fun Modifier.vrBounds(region: VrRegion, cornerRadius: Dp = 0.dp) = composed {
     val frames = LocalVrFrames.current ?: return@composed this
+    val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     val owner = remember { Any() }
     DisposableEffect(frames, region) {
         onDispose { frames.detach(owner) }
@@ -67,7 +70,7 @@ private fun Modifier.vrBounds(region: VrRegion) = composed {
     onGloballyPositioned { coordinates ->
         val b = coordinates.boundsInWindow()
         frames.attach(owner, region, VrCrop(b.left.roundToInt(), b.top.roundToInt(),
-            b.right.roundToInt(), b.bottom.roundToInt()))
+            b.right.roundToInt(), b.bottom.roundToInt(), radiusPx))
     }
 }
 
@@ -143,7 +146,8 @@ internal class VrFrames {
         val layout = if (hud) VrWindowLayout(width, height, stats = VrCrop(0, 0, width, height))
         else VrWindowLayout(w, h, bounds(VrRegion.DOCK), bounds(VrRegion.KEYBOARD),
             bounds(VrRegion.CONTROLS), bounds(VrRegion.DIALOG), VrSession.dialogOpen,
-            library = bounds(VrRegion.LIBRARY))
+            library = bounds(VrRegion.LIBRARY),
+            monocular = VrSession.settings.value.viewerMode == VrViewerMode.SIMULATION)
         val frame = VrUiFrame(bitmap, layout, content, generation)
         copying = true
         dirty = false

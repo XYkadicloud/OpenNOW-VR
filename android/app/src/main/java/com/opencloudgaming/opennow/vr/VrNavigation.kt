@@ -3,11 +3,13 @@ package com.opencloudgaming.opennow.vr
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Only controller MENU/BACK use these aliases. Preserve the original event for the cloud. */
+/** Normalize only controller aliases. Preserve the original event for the cloud. */
 internal fun vrShortcutKey(key: Int, controller: Boolean): Int = when {
     !controller -> key
     key == android.view.KeyEvent.KEYCODE_MENU -> VrKeys.BUTTON_START
     key == VrKeys.BACK -> VrKeys.BUTTON_SELECT
+    key == android.view.KeyEvent.KEYCODE_ENTER || key == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER ||
+        key == VrKeys.DPAD_CENTER -> VrKeys.BUTTON_A
     else -> key
 }
 
@@ -31,38 +33,85 @@ enum class VrContent {
  * screen or reach the cloud. Track by device so two pads can use the same button independently.
  */
 internal class VrButtonOwnership {
-    private val held = mutableSetOf<Long>()
-    private val draining = mutableSetOf<Long>()
+    private val held = mutableMapOf<Long, Long>()
+    private val draining = mutableMapOf<Long, Long>()
 
     fun changeOwner() {
-        draining.addAll(held)
+        draining.putAll(held)
         held.clear()
+    }
+
+    fun disconnect(device: Int) {
+        held.keys.removeAll { (it shr 32).toInt() == device }
+        draining.keys.removeAll { (it shr 32).toInt() == device }
     }
 
     val isDraining: Boolean get() = draining.isNotEmpty()
 
     fun consume(
         device: Int, key: Int, action: Int, repeat: Int, track: Boolean = true,
-        localUi: Boolean = false, canceled: Boolean = false,
+        localUi: Boolean = false, canceled: Boolean = false, downTime: Long = 0L,
+        cancelPrevious: () -> Unit = {},
     ): Boolean {
         val id = (device.toLong() shl 32) or (key.toLong() and 0xffffffffL)
-        val confirm = localUi && (key == VrKeys.BUTTON_A || key == VrKeys.DPAD_CENTER)
+        val activation = localUi && (key == VrKeys.BUTTON_A || key == VrKeys.DPAD_CENTER ||
+            key == VrKeys.BUTTON_B || key == VrKeys.BUTTON_SELECT || key == VrKeys.BUTTON_START || key == VrKeys.BACK ||
+            key == android.view.KeyEvent.KEYCODE_ESCAPE)
+        val previous = held[id]
+        // A delayed repeat or release from a lost press must not cancel its replacement.
+        if (downTime > 0L && previous != null && downTime < previous) return true
         when (action) {
             VrKeys.ACTION_UP -> {
-                val wasDown = held.remove(id)
-                // Keyboard, layout editor and Compose all activate on UP. A release alone
-                // must never confirm a newly focused control on a different screen.
-                return draining.remove(id) || (confirm && (!wasDown || canceled))
+                held.remove(id)
+                if (draining.remove(id) != null) return true
+                if (activation && canceled && previous != null) cancelPrevious()
+                return activation && (previous == null || canceled)
             }
             VrKeys.ACTION_DOWN -> {
-                // A fresh down may follow disconnection, sleep or another window taking focus.
-                if (repeat == 0) draining.remove(id)
-                if (id in draining) return true
-                if (confirm && (repeat > 0 || id in held)) return true
-                if (track) held.add(id)
+                val oldOwner = draining[id]
+                if (oldOwner != null) {
+                    if (repeat > 0 || (downTime > 0L && downTime <= oldOwner)) return true
+                    draining.remove(id)
+                }
+                if (repeat > 0 && (activation || (track && previous == null))) return true
+                if (previous != null && repeat == 0) {
+                    // No UP was delivered. Clear just this key's latch and any pending shortcut.
+                    if (downTime > previous) cancelPrevious() else if (activation) return true
+                }
+                if (track && repeat == 0) held[id] = downTime
             }
         }
         return false
+    }
+}
+
+/** One reusable record per pad. A held direction belongs to the old window until centred.
+ * Keep hat and stick independent so a new input, the triggers and the camera still work. */
+internal class VrNavigationAxes {
+    var x = 0f
+        private set
+    var y = 0f
+        private set
+    var hatX = 0f
+        private set
+    var hatY = 0f
+        private set
+    private var blockStick = false
+    private var blockHat = false
+    val waitingForCenter get() = blockStick || blockHat
+
+    fun changeOwner(deadZone: Float) {
+        blockStick = blockStick || max(abs(x), abs(y)) >= deadZone
+        blockHat = blockHat || max(abs(hatX), abs(hatY)) >= 0.5f
+    }
+
+    fun update(x: Float, y: Float, hatX: Float, hatY: Float, deadZone: Float) {
+        if (max(abs(x), abs(y)) < deadZone) blockStick = false
+        if (max(abs(hatX), abs(hatY)) < 0.5f) blockHat = false
+        this.x = if (blockStick) 0f else x
+        this.y = if (blockStick) 0f else y
+        this.hatX = if (blockHat) 0f else hatX
+        this.hatY = if (blockHat) 0f else hatY
     }
 }
 
@@ -75,6 +124,12 @@ internal class VrUiStick {
     fun reset() {
         key = null
         owner = null
+    }
+
+    fun cancel(device: Int): Boolean {
+        if (owner != device) return false
+        reset()
+        return true
     }
 
     /** True on a new direction or a release. A second controller cannot cancel the first. */

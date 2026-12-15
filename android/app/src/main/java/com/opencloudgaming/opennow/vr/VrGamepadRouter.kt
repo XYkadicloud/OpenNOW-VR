@@ -68,14 +68,13 @@ class VrGamepadRouter {
     var repeatMs: Long = VrSettings.DEFAULT.menuRepeatMs
 
     private val buttonsByPad = mutableMapOf<Int, PadButtons>()
-    private var lastAxisMs = Long.MIN_VALUE
-    private var lastKeyRepeatMs = Long.MIN_VALUE
-    /** Last normalised AXIS_HAT_Y (-1/0/1) so a held hat direction fires only ONCE. */
-    private var lastHatY = 0f
     private val menuHolds = mutableMapOf<Int, MenuHold>()
     // Never assemble a shoulder or trigger chord from two different controllers.
     private class PadButtons {
         val pressed = HashSet<Int>()
+        var lastAxisMs = Long.MIN_VALUE
+        var lastKeyRepeatMs = Long.MIN_VALUE
+        var lastHatY = 0f
         var comboFired = false
         var triggerDue: Long? = null
         fun comboPressed() = VrKeys.VR_TOGGLE_COMBOS.any { (a, b) -> a in pressed && b in pressed }
@@ -87,13 +86,17 @@ class VrGamepadRouter {
         menuHolds.remove(deviceId)
     }
 
+    internal fun cancelAxes(deviceId: Int) {
+        buttonsByPad[deviceId]?.apply {
+            lastAxisMs = Long.MIN_VALUE
+            lastHatY = 0f
+        }
+    }
+
     fun reset() {
         buttonsByPad.clear()
-        lastAxisMs = Long.MIN_VALUE
-        lastKeyRepeatMs = Long.MIN_VALUE
         menuHolds.clear()
         editing = false
-        lastHatY = 0f
     }
 
     fun onKey(
@@ -110,7 +113,7 @@ class VrGamepadRouter {
         val pad = buttonsByPad.getOrPut(deviceId) { PadButtons() }
         if (action == VrKeys.ACTION_UP) {
             pad.pressed.remove(keyCode)
-            lastKeyRepeatMs = Long.MIN_VALUE
+            pad.lastKeyRepeatMs = Long.MIN_VALUE
             if (!pad.comboPressed()) pad.comboFired = false
             // Releasing EITHER trigger drops the hold, so a fresh deliberate long-press is
             // required for the next ON/OFF toggle. OS key-repeat alone can never re-fire it.
@@ -146,14 +149,14 @@ class VrGamepadRouter {
             // repeatedly. Repeat cadence follows the user's "menu repeat" setting (>= 80 ms).
             if (keyCode !in REPEATABLE_MENU_KEYS) return VrCommand.Consumed
             val delay = repeatMs.coerceAtLeast(MIN_KEY_REPEAT_MS)
-            if (lastKeyRepeatMs != Long.MIN_VALUE && timeMs - lastKeyRepeatMs < delay) {
+            if (pad.lastKeyRepeatMs != Long.MIN_VALUE && timeMs - pad.lastKeyRepeatMs < delay) {
                 return VrCommand.Consumed
             }
-            lastKeyRepeatMs = timeMs
+            pad.lastKeyRepeatMs = timeMs
             return menuKey(keyCode)
         }
 
-        lastKeyRepeatMs = Long.MIN_VALUE
+        pad.lastKeyRepeatMs = Long.MIN_VALUE
         if (menuOpen) return menuKey(keyCode)
         // Arm the L2+R2 hold clock on the INITIAL down that completes the pair, exactly like the
         // menu long-press: starting it on the first OS key-repeat would add the device's repeat
@@ -177,16 +180,17 @@ class VrGamepadRouter {
      * Returning to the centre resets the cadence, and every event is consumed so the stick never
      * also moves the in-game camera while the panel is up.
      */
-    fun onAxis(x: Float, y: Float, timeMs: Long): VrCommand {
+    fun onAxis(x: Float, y: Float, timeMs: Long, deviceId: Int = 0): VrCommand {
         if (!menuOpen) return VrCommand.PassThrough
+        val pad = buttonsByPad.getOrPut(deviceId) { PadButtons() }
         val ax = abs(x)
         val ay = abs(y)
-        if (max(ax, ay) < deadZone) {
-            lastAxisMs = Long.MIN_VALUE
+        if (!x.isFinite() || !y.isFinite() || max(ax, ay) < deadZone) {
+            pad.lastAxisMs = Long.MIN_VALUE
             return VrCommand.Consumed
         }
-        if (lastAxisMs != Long.MIN_VALUE && timeMs - lastAxisMs < repeatMs) return VrCommand.Consumed
-        lastAxisMs = timeMs
+        if (pad.lastAxisMs != Long.MIN_VALUE && timeMs - pad.lastAxisMs < repeatMs) return VrCommand.Consumed
+        pad.lastAxisMs = timeMs
         val vertical = ay >= ax
         if (!editing) {
             return if (vertical) VrCommand.MoveSelection(if (y < 0f) -1 else 1) else VrCommand.Consumed
@@ -203,19 +207,20 @@ class VrGamepadRouter {
      * fires exactly one MoveSelection, and HOLDING it does not scroll until it is released and
      * pressed again. Horizontal hat is intentionally ignored — LB/RB own page navigation.
      */
-    fun onHat(hatY: Float): VrCommand {
+    fun onHat(hatY: Float, deviceId: Int = 0): VrCommand {
         if (!menuOpen) return VrCommand.PassThrough
+        val pad = buttonsByPad.getOrPut(deviceId) { PadButtons() }
         val direction = when {
             hatY <= -0.5f -> -1f
             hatY >= 0.5f -> 1f
             else -> 0f
         }
-        val command = if (direction != 0f && direction != lastHatY) {
+        val command = if (direction != 0f && direction != pad.lastHatY) {
             VrCommand.MoveSelection(direction.toInt())
         } else {
             VrCommand.Consumed
         }
-        lastHatY = direction
+        pad.lastHatY = direction
         return command
     }
 
@@ -235,7 +240,7 @@ class VrGamepadRouter {
      * Held hat directions therefore keep their edge until the user actually releases them.
      */
     fun resetAxisHold() {
-        lastAxisMs = Long.MIN_VALUE
+        buttonsByPad.values.forEach { it.lastAxisMs = Long.MIN_VALUE }
     }
 
     private fun menuKey(keyCode: Int): VrCommand = when (keyCode) {

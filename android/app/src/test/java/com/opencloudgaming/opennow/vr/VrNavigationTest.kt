@@ -16,6 +16,100 @@ class VrNavigationTest {
         assertEquals(VrKeys.BACK, vrUiKey(vrShortcutKey(VrKeys.BACK, controller = true)))
         assertEquals(VrKeys.BACK, vrUiKey(VrKeys.BUTTON_SELECT))
         assertEquals(VrKeys.BUTTON_B, vrUiKey(VrKeys.BUTTON_B))
+        for (key in listOf(android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER, VrKeys.DPAD_CENTER)) {
+            assertEquals(key, vrShortcutKey(key, controller = false))
+            assertEquals(VrKeys.BUTTON_A, vrShortcutKey(key, controller = true))
+        }
+    }
+
+    @Test fun freshConfirmReplacesLostReleaseButAnOldReleaseCannotConfirmAgain() {
+        val keys = VrButtonOwnership()
+        var canceled = 0
+        fun key(time: Long, action: Int, code: Int = VrKeys.BUTTON_A) = keys.consume(
+            1, vrShortcutKey(code, true), action, repeat = 0, localUi = true, downTime = time,
+        ) { canceled++ }
+        assertFalse(key(100, VrKeys.ACTION_DOWN))
+        assertTrue(key(100, VrKeys.ACTION_DOWN, VrKeys.DPAD_CENTER))
+        assertFalse(key(200, VrKeys.ACTION_DOWN))
+        assertEquals(1, canceled)
+        assertTrue(key(100, VrKeys.ACTION_UP))
+        assertFalse(key(200, VrKeys.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER))
+        assertTrue(key(200, VrKeys.ACTION_UP))
+    }
+
+    @Test fun sameHoldCannotCrossWindowsEvenWhenFirmwareReportsZeroRepeats() {
+        val keys = VrButtonOwnership()
+        fun event(code: Int, action: Int, time: Long) = keys.consume(
+            2, vrShortcutKey(code, true), action, repeat = 0, localUi = true, downTime = time,
+        )
+        assertFalse(event(VrKeys.BACK, VrKeys.ACTION_DOWN, 100))
+        keys.changeOwner()
+        assertTrue(event(VrKeys.BUTTON_SELECT, VrKeys.ACTION_DOWN, 100))
+        assertTrue(event(VrKeys.BUTTON_SELECT, VrKeys.ACTION_UP, 100))
+        assertTrue(event(VrKeys.BACK, VrKeys.ACTION_UP, 100))
+        assertFalse(event(VrKeys.BUTTON_SELECT, VrKeys.ACTION_DOWN, 120))
+        assertFalse(event(VrKeys.BACK, VrKeys.ACTION_UP, 120))
+    }
+
+    @Test fun canceledOrOrphanedStartCannotSubmitTheNewKeyboard() {
+        val keys = VrButtonOwnership()
+        fun start(action: Int, canceled: Boolean = false) = keys.consume(
+            4, VrKeys.BUTTON_START, action, repeat = 0, localUi = true, canceled = canceled,
+        )
+        assertTrue(start(VrKeys.ACTION_UP))
+        assertFalse(start(VrKeys.ACTION_DOWN))
+        assertTrue(start(VrKeys.ACTION_UP, canceled = true))
+        assertFalse(start(VrKeys.ACTION_DOWN))
+        assertFalse(start(VrKeys.ACTION_UP))
+    }
+
+    @Test fun disconnectAndCancelOnlyReleaseTheAffectedPad() {
+        val keys = VrButtonOwnership()
+        for (device in 1..2) keys.consume(device, VrKeys.DPAD_UP, VrKeys.ACTION_DOWN, 0, downTime = 100)
+        keys.changeOwner()
+        keys.disconnect(1)
+        assertFalse(keys.consume(1, VrKeys.DPAD_UP, VrKeys.ACTION_DOWN, 0, downTime = 100))
+        assertTrue(keys.consume(2, VrKeys.DPAD_UP, VrKeys.ACTION_DOWN, 0, downTime = 100))
+        val stick = VrUiStick()
+        assertTrue(stick.update(1, 1f, 0f, 0f, 0f, .2f))
+        assertFalse(stick.cancel(2))
+        assertEquals(VrKeys.DPAD_RIGHT, stick.key)
+        assertTrue(stick.cancel(1))
+        assertNull(stick.key)
+        assertTrue(stick.update(2, 0f, 0f, -1f, 0f, .2f))
+    }
+
+    @Test fun heldStickAndHatAreReleasedSeparatelyOnWindowChange() {
+        val axes = VrNavigationAxes()
+        fun move(x: Float, hatY: Float) = axes.update(x, 0f, 0f, hatY, .2f)
+        move(.8f, -1f)
+        axes.changeOwner(.2f)
+        assertTrue(axes.waitingForCenter)
+        move(.85f, -1f)
+        assertEquals(0f, axes.x)
+        assertEquals(0f, axes.hatY)
+        axes.changeOwner(.2f)
+        move(.8f, 0f)
+        move(.7f, 1f)
+        assertEquals(0f, axes.x)
+        assertEquals(1f, axes.hatY)
+        move(.05f, 1f)
+        assertFalse(axes.waitingForCenter)
+        move(-.7f, 0f)
+        assertEquals(-.7f, axes.x)
+    }
+
+    @Test fun idlePadCannotRetriggerAnotherPadsMenuRepeatOrHat() {
+        val router = VrGamepadRouter().apply { menuOpen = true; repeatMs = 180L }
+        assertEquals(VrCommand.MoveSelection(1), router.onHat(1f, 1))
+        assertEquals(VrCommand.Consumed, router.onHat(0f, 2))
+        assertEquals(VrCommand.Consumed, router.onHat(1f, 1))
+        assertEquals(VrCommand.MoveSelection(-1), router.onAxis(0f, -1f, 100, 1))
+        assertEquals(VrCommand.Consumed, router.onAxis(0f, 0f, 110, 2))
+        assertEquals(VrCommand.Consumed, router.onAxis(0f, -1f, 120, 1))
+        router.cancelAxes(1)
+        assertEquals(VrCommand.MoveSelection(1), router.onHat(1f, 1))
+        assertEquals(VrCommand.MoveSelection(-1), router.onAxis(0f, -1f, 130, 1))
     }
 
     @Test fun onlyAnUnobstructedReadySessionReceivesGameInput() {

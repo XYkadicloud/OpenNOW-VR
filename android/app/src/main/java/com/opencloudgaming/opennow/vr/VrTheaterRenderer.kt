@@ -1393,10 +1393,12 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         gameModelMatrix[13] = gameTy
         // Keep the monitor outside both windows, including a curved stream's nearer edge.
         val right = gameTx + gameScaleX * screenRight
+        val centerY = gameTy + gameScaleY * s.screenVerticalOffset
+        val halfHeight = u * gameScaleY
         if (right * d2 >= (ccx + cw) * screenEdgeDepth) {
-            VrWindowGeometry.placeStats(statsPairedModel, right, screenEdgeDepth, 0f)
+            VrWindowGeometry.placeStats(statsPairedModel, right, screenEdgeDepth, centerY, halfHeight)
         } else {
-            VrWindowGeometry.placeStats(statsPairedModel, ccx + cw, d2, 0f)
+            VrWindowGeometry.placeStats(statsPairedModel, ccx + cw, d2, centerY, halfHeight)
         }
 
         // Base UVs match VrScreenGeometry (v=0 at the TOP of the quad). Bake the sensor/display
@@ -1693,7 +1695,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (!lastMenuOpen) {
             screenRight = -mesh.positions[0]
             screenEdgeDepth = -mesh.positions[2]
-            VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset)
+            VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset,
+                VrScreenGeometry.halfHeight(s.screenScale))
             if (s.passthroughEnabled) ptConfigDirty = true
         }
         positionBuffer.clear()

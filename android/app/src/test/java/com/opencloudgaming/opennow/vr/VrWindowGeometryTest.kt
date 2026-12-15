@@ -1,6 +1,8 @@
 package com.opencloudgaming.opennow.vr
 
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.tan
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -56,6 +58,33 @@ class VrWindowGeometryTest {
                 assertSeparated(planes)
                 assertCrop(layout, planes[0], VrCrop(0, 0, w, lower.top))
                 assertCrop(layout, planes[1], lower)
+            }
+        }
+    }
+
+    @Test
+    fun monocularLibraryFitsHeaderAndDockWithoutReducingTheStereoGrid() {
+        val halfHeight = tan(Math.PI / 8).toFloat()
+        for ((w, h) in listOf(2360 to 1080, 1920 to 1080, 1024 to 768, 2341 to 1081)) {
+            val scale = minOf(w / 800f, h / 526f)
+            val x = (w - 800f * scale) / 2
+            val y = (h - 526f * scale) / 2
+            fun crop(l: Int, t: Int, r: Int, b: Int) = VrCrop(
+                (x + scale * l).toInt(), (y + scale * t).toInt(),
+                (x + scale * r).toInt(), (y + scale * b).toInt(),
+            )
+            val layout = VrWindowLayout(w, h, dock = crop(20, 460, 780, 518), library = crop(0, 0, 800, 526))
+            val stereo = VrWindowGeometry.build(layout, VrContent.APP)
+            val mono = VrWindowGeometry.build(layout.copy(monocular = true), VrContent.APP)
+            assertEquals(1.34f, 2 * stereo[0].positions[3] / -stereo[0].positions[2], 1e-5f)
+            assertSeparated(mono)
+            for ((i, plane) in mono.withIndex()) {
+                assertArrayEquals(stereo[i].uv, plane.uv, 0f)
+                val p = VrSpatialMesh.build(plane).positions
+                for (v in p.indices step 3) {
+                    assertTrue("$w x $h panel $i exceeds horizontal field", abs(p[v]) / -p[v + 2] < halfHeight * w / h)
+                    assertTrue("$w x $h panel $i exceeds vertical field", abs(p[v + 1]) / -p[v + 2] < halfHeight)
+                }
             }
         }
     }
