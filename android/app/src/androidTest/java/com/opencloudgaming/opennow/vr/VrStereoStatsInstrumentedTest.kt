@@ -14,7 +14,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.cardboard.sdk.CardboardView
+import com.google.cardboard.sdk.HeadTransform
 import com.opencloudgaming.opennow.StreamRuntimeStats
 import com.opencloudgaming.opennow.VrStreamStatsPanel
 import org.junit.After
@@ -38,8 +41,26 @@ class VrStereoStatsInstrumentedTest {
 
     @Test fun wideSurfaceKeepsItsBoundsAndZoomInEachEye() = checkMonitor(wide = true)
 
-    // A fixed emulator cannot turn right. Leave space in both lenses for the whole side panel.
+    // A narrower stream also leaves part of the monitor in the straight-ahead field of view.
     @Test fun readOnlyMonitorAppearsBesideANarrowSurfaceInEachEye() = checkMonitor(wide = false)
+
+    // Replace only the sensor sample on an emulator. Use the actual SDK projection, lens
+    // distortion, production tracking, video surface and monitor texture for both eyes.
+    private fun useControlledPose(): HeadTransform {
+        val centered = HeadTransform().apply { VrMatrix4.identityInto(headView) }
+        val view = compose.runOnIdle {
+            compose.activity.window.decorView.allViews.filterIsInstance<VrTheaterView>().single()
+        }
+        val field = CardboardView::class.java.getDeclaredField("renderer").apply { isAccessible = true }
+        val original = field.get(view) as CardboardView.Renderer
+        view.queueEvent {
+            field.set(view, object : CardboardView.Renderer by original {
+                override fun onNewFrame(headTransform: HeadTransform) = original.onNewFrame(centered)
+            })
+            view.recenter()
+        }
+        return centered
+    }
 
     private fun checkMonitor(wide: Boolean) {
         val show = mutableStateOf(true)
@@ -64,6 +85,7 @@ class VrStereoStatsInstrumentedTest {
             }
         }
         compose.waitUntil(10000) { VrVideoSurfaceRegistry.target()?.surface?.isValid == true }
+        val pose = useControlledPose()
         val sink = checkNotNull(VrVideoSurfaceRegistry.target()).surface
         val canvas = sink.lockCanvas(null)
         try {
@@ -95,6 +117,16 @@ class VrStereoStatsInstrumentedTest {
         compose.runOnIdle { show.value = false }
         monitor.assertDoesNotExist()
         val videoOnly = capture(if (wide) "wide-video" else "video")
+        if (wide) {
+            compose.runOnIdle {
+                show.value = true
+                val view = window.decorView.allViews.filterIsInstance<VrTheaterView>().single()
+                view.queueEvent {
+                    VrMatrix4.rotationInto(pose.headView, 0f, 1f, 0f, Math.toRadians(48.0).toFloat())
+                }
+            }
+            assertFullMonitor(capture("wide-right"))
+        }
         for (eye in 0..1) {
             val half = withPanel.width / 2
             val range = (eye * half) until (eye + 1) * half
@@ -139,6 +171,38 @@ class VrStereoStatsInstrumentedTest {
             val shown = cyanCount(withPanel)
             val hidden = cyanCount(videoOnly)
             assertTrue("Missing right monitor on eye $eye ($shown -> $hidden)", shown > hidden + 10)
+        }
+    }
+
+    private fun assertFullMonitor(image: Bitmap) {
+        val half = image.width / 2
+        for (eye in 0..1) {
+            val start = half * eye
+            val bounds = android.graphics.Rect()
+            for (y in 0 until image.height step 2) {
+                for (x in start until start + half step 2) {
+                    val pixel = image.getPixel(x, y)
+                    if (Color.blue(pixel) > Color.red(pixel) + 16 && Color.green(pixel) > 12) {
+                        bounds.union(x, y, x + 1, y + 1)
+                    }
+                }
+            }
+            assertTrue("Clipped monitor on eye $eye: $bounds", bounds.height() > 100 &&
+                bounds.width().toFloat() / bounds.height() in 0.70f..0.90f &&
+                bounds.left > start + 2 && bounds.right < start + half - 2 &&
+                bounds.top > 2 && bounds.bottom < image.height - 2)
+            // Require text on both sides of the title/codec row and the last decode row.
+            for (right in listOf(false, true)) for (bottom in listOf(false, true)) {
+                val x0 = bounds.left + (bounds.width() * if (right) .59f else .02f).toInt()
+                val y0 = bounds.top + (bounds.height() * if (bottom) .88f else .02f).toInt()
+                var count = 0
+                for (y in y0 until y0 + bounds.height() / 10) {
+                    for (x in x0 until x0 + bounds.width() * 38 / 100) {
+                        if (Color.green(image.getPixel(x, y)) > 105) count++
+                    }
+                }
+                assertTrue("Missing text in eye $eye right=$right bottom=$bottom: $count", count > 8)
+            }
         }
     }
 }
