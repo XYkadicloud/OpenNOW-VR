@@ -9,6 +9,7 @@ import com.opencloudgaming.opennow.VrShelf
 import com.opencloudgaming.opennow.VrShelfPage
 import com.opencloudgaming.opennow.vrShelfGames
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +68,37 @@ class VrLibraryCatalogTest {
         assertEquals(1, last.size)
         assertEquals(4, last.start + last.focusSlot(20 - last.start))
         assertEquals(0, VrShelfPage.forGrid(0, 680, 165, focusedIndex = 20).size)
+    }
+
+    @Test fun expandedShelfShowsSixGamesAndRestoresTheSecondRowAfterSearch() {
+        val expanded = VrShelfPage.forGrid(360, 760, 348, focusedIndex = 5)
+        assertEquals(3, expanded.columns)
+        assertEquals(2, expanded.rows)
+        assertEquals(60, expanded.pageCount)
+        assertEquals(6, expanded.size)
+        for (column in 0..2) {
+            assertEquals(column + 3, expanded.slotBelow(column))
+            assertNull(expanded.slotBelow(column + 3))
+        }
+        val compact = VrShelfPage.forGrid(360, 760, 155, focusedIndex = 5)
+        val selected = compact.start + compact.focusSlot(5 - compact.start)
+        assertEquals(1, compact.index)
+        assertEquals(5, expanded.focusSlot(selected - expanded.start))
+    }
+
+    @Test fun downVisitsTheClosestLastRowCardBeforeTheDock() {
+        for (remaining in 1..5) {
+            val page = VrShelfPage.forGrid(6 + remaining, 760, 348, focusedIndex = 6)
+            assertEquals(6, page.start)
+            assertEquals(remaining, page.size)
+            for (slot in 0 until remaining) {
+                if (slot < 3 && remaining > 3) {
+                    assertEquals(minOf(slot + 3, remaining - 1), page.slotBelow(slot))
+                } else {
+                    assertNull(page.slotBelow(slot))
+                }
+            }
+        }
     }
 
     @Test fun favoritesIncludeRecentlyPlayedAndPreferLibraryRecord() {

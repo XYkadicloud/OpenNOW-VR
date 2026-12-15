@@ -10,6 +10,15 @@ internal data class LaunchInputModeChoice(
     val rememberForGame: Boolean,
 )
 
+/** A touch-only host advertises zero controllers. Cardboard reserves phone taps for recentering. */
+internal fun preferVrGamepadAtLaunch(inVr: Boolean, game: GameInfo?): Boolean {
+    if (!inVr || game == null) return false
+    val variant = game.variants.getOrNull(game.selectedVariantIndex) ?: game.variants.firstOrNull()
+    return variant?.supportedControls?.any {
+        it.equals("GAMEPAD", ignoreCase = true) || it.equals("X_INPUT_GAMEPAD", ignoreCase = true)
+    } == true
+}
+
 /** Clear website-only input restrictions; CloudMatch media identity follows the NVST choice. */
 internal fun StreamSettings.forStreamInputMode(mode: StreamInputMode): StreamSettings = this
 

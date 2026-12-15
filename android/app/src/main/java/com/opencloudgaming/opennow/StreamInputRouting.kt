@@ -883,10 +883,10 @@ object NativeStreamInputRouter {
     /** In VR only the unobstructed game uses the direct channel. StreamScreen still owns its
      * regular controls and keyboard. Its state must survive an intervening VR settings panel. */
     fun dispatchVrGameKey(event: KeyEvent): Boolean =
-        !streamUiActive && client?.dispatchKey(event) == true
+        !streamUiActive && client?.dispatchKey(event, vrGame = true) == true
 
     fun dispatchVrGameMotion(event: MotionEvent): Boolean =
-        !streamUiActive && client?.dispatchMotion(event) == true
+        !streamUiActive && client?.dispatchMotion(event, vrGame = true) == true
 
     fun openVrStreamControls(): Boolean {
         val open = systemMenuHandler ?: return false
@@ -1264,6 +1264,13 @@ internal enum class AndroidControllerFamily {
     PlayStation,
     Nintendo,
     Generic,
+}
+
+/** A single-controller host only provisions player one, even for the second Android device. */
+internal fun gamepadHostSlot(localSlot: Int, activeSlot: Int, multiController: Boolean, inVr: Boolean): Int? = when {
+    !inVr || multiController -> localSlot
+    localSlot == activeSlot -> 0
+    else -> null
 }
 
 internal fun androidGamepadConnectionBitmap(

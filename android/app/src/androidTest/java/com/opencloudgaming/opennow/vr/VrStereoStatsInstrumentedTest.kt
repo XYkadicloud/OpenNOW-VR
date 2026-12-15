@@ -26,20 +26,28 @@ import java.io.File
 /** Offline landscape check for a Cardboard-capable device. No network session or account needed. */
 class VrStereoStatsInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val previousAspect = VrSession.videoAspect
 
     @After fun leaveVr() {
         compose.runOnUiThread {
             VrSession.setEnabled(false)
             VrSession.setStreamContent(false, false)
+            VrSession.setVideoAspect((previousAspect * 10000).toInt(), 10000)
         }
     }
 
-    @Test fun liveSurfaceAndReadOnlyMonitorRemainSeparatedInEachEye() {
+    @Test fun wideSurfaceKeepsItsBoundsAndZoomInEachEye() = checkMonitor(wide = true)
+
+    // A fixed emulator cannot turn right. Leave space in both lenses for the whole side panel.
+    @Test fun readOnlyMonitorAppearsBesideANarrowSurfaceInEachEye() = checkMonitor(wide = false)
+
+    private fun checkMonitor(wide: Boolean) {
         val show = mutableStateOf(true)
         val window = compose.activity.window
         compose.runOnUiThread {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            if (wide) VrSession.setVideoAspect(1680, 720) else VrSession.setVideoAspect(540, 1080)
             VrSession.setStreamContent(true, false)
             VrSession.setEnabled(true)
         }
@@ -47,7 +55,7 @@ class VrStereoStatsInstrumentedTest {
             VrWorkspace(window) {
                 Box(Modifier.fillMaxSize()) {
                     if (show.value) VrStreamStatsPanel(
-                        StreamRuntimeStats(resolution = "1920x1080", fps = 60, pingMs = 23,
+                        StreamRuntimeStats(resolution = if (wide) "1680x720" else "540x1080", fps = 60, pingMs = 23,
                             codec = "H265", bitrateKbps = 24500, gameFps = 90, receivedFps = 60,
                             decodedFps = 60, jitterMs = 2.1, packetLossPct = 0.12, decodeMs = 4.8),
                         targetFps = 60, modifier = Modifier.align(Alignment.CenterEnd),
@@ -83,36 +91,43 @@ class VrStereoStatsInstrumentedTest {
         }
         val monitor = compose.onNodeWithTag("vr-stream-stats")
         monitor.assertIsDisplayed()
-        val withPanel = capture("stats")
+        val withPanel = capture(if (wide) "wide-stats" else "stats")
         compose.runOnIdle { show.value = false }
         monitor.assertDoesNotExist()
-        val videoOnly = capture("video")
+        val videoOnly = capture(if (wide) "wide-video" else "video")
         for (eye in 0..1) {
             val half = withPanel.width / 2
             val range = (eye * half) until (eye + 1) * half
             // Cardboard bottom-aligns the lenses. On 270 dpi landscape displays the
             // optical centre can be hundreds of pixels below the display centre.
-            fun redRight(image: Bitmap): Int {
-                var right = -1
+            fun videoBounds(image: Bitmap): android.graphics.Rect {
+                val bounds = android.graphics.Rect()
                 var count = 0
                 for (y in 0 until image.height step 3) {
                     for (x in range step 3) {
                         val pixel = image.getPixel(x, y)
                         if (Color.red(pixel) > 145 && Color.green(pixel) < 95 && Color.blue(pixel) < 110) {
                             count++
-                            right = maxOf(right, x)
+                            bounds.union(x, y, x + 1, y + 1)
                         }
                     }
                 }
                 assertTrue("Missing video frame for eye $eye", count > 500)
-                return right
+                return bounds
             }
-            val edge = redRight(withPanel)
-            val fullEdge = redRight(videoOnly)
-            assertTrue("Eye $eye did not regain space after closing stats ($edge -> $fullEdge)", fullEdge > edge)
+            val video = videoBounds(withPanel)
+            val baseline = videoBounds(videoOnly)
+            // The sampled surface must retain all four edges, including the saved fill zoom.
+            val tolerance = 6
+            assertTrue("Eye $eye reframed the game ($video vs $baseline)",
+                kotlin.math.abs(video.left - baseline.left) <= tolerance &&
+                kotlin.math.abs(video.top - baseline.top) <= tolerance &&
+                kotlin.math.abs(video.right - baseline.right) <= tolerance &&
+                kotlin.math.abs(video.bottom - baseline.bottom) <= tolerance)
+            if (wide) continue
             fun cyanCount(image: Bitmap): Int {
                 var count = 0
-                for (x in edge + 1..range.last step 2) {
+                for (x in video.right..range.last step 2) {
                     for (y in 0 until image.height step 2) {
                         val pixel = image.getPixel(x, y)
                         if (Color.blue(pixel) > 150 && Color.green(pixel) > 110 &&

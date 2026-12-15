@@ -281,8 +281,10 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f
     }
     private val gameMvpMatrix = FloatArray(16)
-    private val statsCinema = VrMatrix4.identity()
-    private val statsPairedCinema = VrMatrix4.identity()
+    private val statsModel = VrMatrix4.identity()
+    private val statsPairedModel = VrMatrix4.identity()
+    private var screenRight = 0f
+    private var screenEdgeDepth = 0f
     private val statsMvp = FloatArray(16)
     private var statsHeadLocked = false
     private val statsVisible get() = showWindows && frameContent == VrContent.GAME
@@ -562,7 +564,11 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (showWindows) {
             val ui = panel ?: return
             GLES20.glUseProgram(ui.program)
-            val uiMvp = if (statsVisible && statsHeadLocked) headLockedMvpMatrix else mvpMatrix
+            val uiMvp = when {
+                !statsVisible -> mvpMatrix
+                statsHeadLocked -> VrMatrix4.multiplyInto(statsMvp, headLockedMvpMatrix, statsPairedModel)
+                else -> VrMatrix4.multiplyInto(statsMvp, mvpMatrix, statsModel)
+            }
             GLES20.glUniformMatrix4fv(ui.mvp, 1, false, uiMvp, 0)
             GLES20.glUniform1f(ui.brightness, 1f)
             GLES20.glUniform1f(ui.flip, PANEL_FLIP_Y)
@@ -603,10 +609,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
 
         // Both are BACKGROUND layers; never double-composite them. If passthrough is on but the
         // camera has no frame yet (or failed), fall back to the panorama / pure black as before.
-        statsHeadLocked = false
-        val paired = layoutRequested && statsVisible
-        if (paired) VrMatrix4.multiplyInto(statsMvp, cameraMvp, statsPairedCinema)
-        val passthroughDrawn = drawPassthroughWindow(if (paired) statsMvp else cameraMvp, s)
+        val passthroughDrawn = drawPassthroughWindow(cameraMvp, s)
+        statsHeadLocked = layoutRequested && passthroughDrawn
         if (!passthroughDrawn) drawBackground(s, mvp, allowBackgroundLoad)
         if (!drawPanel) return
         val handles = (if (useVideo) video else panel) ?: return
@@ -616,13 +620,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // passthroughDrawn so a camera failure (no permission / busy lens) falls back to the
         // ORIGINAL full-size picture instead of leaving a tiny game window over pure black.
         // The panel and menu (useVideo == false) always keep the original MVP — never shrunk.
-        val layoutActive = layoutRequested && passthroughDrawn
-        val streamMvp = if (layoutActive) {
-            statsHeadLocked = paired
-            VrMatrix4.multiplyInto(gameMvpMatrix, if (paired) statsMvp else streamBaseMvp, gameModelMatrix)
-            gameMvpMatrix
-        } else if (statsVisible && useVideo) {
-            VrMatrix4.multiplyInto(statsMvp, mvp, statsCinema)
+        val streamMvp = if (layoutRequested && passthroughDrawn) {
+            VrMatrix4.multiplyInto(gameMvpMatrix, streamBaseMvp, gameModelMatrix)
         } else {
             mvp
         }
@@ -715,8 +714,8 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             noteZoomSkip("zoomScale=${s.zoomScale}（1.00x = 关闭放大）")
             return
         }
-        // Fit both windows in the viewer. Resume the saved zoom as soon as the monitor closes.
-        if (lastMenuOpen || frameContent != VrContent.GAME || statsVisible || !hasVideoFrame) return
+        // The monitor shares the scene's zoom so toggling it never changes the game framing.
+        if (lastMenuOpen || frameContent != VrContent.GAME || !hasVideoFrame) return
         val prog = panel
         if (prog == null) {
             noteZoomSkip("panel program not ready")
@@ -1392,8 +1391,13 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         gameModelMatrix[5] = gameScaleY
         gameModelMatrix[12] = gameTx
         gameModelMatrix[13] = gameTy
-        fitStatsCinema(s, gameAspect, maxOf(camHalfW + kotlin.math.abs(camCx),
-            gameTx + gameScaleX * u * gameAspect), maxOf(camHalfH, gameScaleY * u - gameTy))
+        // Keep the monitor outside both windows, including a curved stream's nearer edge.
+        val right = gameTx + gameScaleX * screenRight
+        if (right * d2 >= (ccx + cw) * screenEdgeDepth) {
+            VrWindowGeometry.placeStats(statsPairedModel, right, screenEdgeDepth, 0f)
+        } else {
+            VrWindowGeometry.placeStats(statsPairedModel, ccx + cw, d2, 0f)
+        }
 
         // Base UVs match VrScreenGeometry (v=0 at the TOP of the quad). Bake the sensor/display
         // rotation and the front-camera mirror into the sampled coords: pure CPU buffer work,
@@ -1676,15 +1680,6 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         canvas.drawText(help, (PANEL_W - hint.measureText(help)) / 2f, 409f, hint)
     }
 
-    private fun fitStatsCinema(s: VrSettings, aspect: Float, width: Float, height: Float) {
-        val halfWidth = VrScreenGeometry.halfWidth(s.screenScale, aspect)
-        // The passthrough layouts use the original curved mesh with an XY scale only.
-        val bend = s.curvature * VrScreenGeometry.MAX_BEND_RADIANS
-        val rise = if (bend > 1e-5f) halfWidth * (1f - kotlin.math.cos(bend)) / bend else 0f
-        VrWindowGeometry.fitBesideStats(statsPairedCinema, s.screenDistanceMeters,
-            width, height + kotlin.math.abs(s.screenVerticalOffset), rise, 0f)
-    }
-
     private fun rebuildMesh() {
         val s = settings
         // A perfectly flat plane needs 4 vertices. The 24-segment strip is only meaningful when
@@ -1696,9 +1691,10 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             VrScreenGeometry.build(0.92f, 1.62f, 0f, .48f, MENU_ASPECT)
         } else VrScreenGeometry.build(s, aspect, segments)
         if (!lastMenuOpen) {
-            VrWindowGeometry.fitBesideStats(statsCinema, s.screenDistanceMeters,
-                -mesh.positions[0], VrScreenGeometry.halfHeight(s.screenScale),
-                mesh.positions[2] + s.screenDistanceMeters, s.screenVerticalOffset)
+            screenRight = -mesh.positions[0]
+            screenEdgeDepth = -mesh.positions[2]
+            VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset)
+            if (s.passthroughEnabled) ptConfigDirty = true
         }
         positionBuffer.clear()
         positionBuffer.put(mesh.positions)

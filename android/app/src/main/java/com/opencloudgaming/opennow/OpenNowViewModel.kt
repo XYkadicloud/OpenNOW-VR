@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import com.opencloudgaming.opennow.vr.VrSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -5593,7 +5594,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
 
     /** Resolve a new host's input before creating it; resuming an existing host cannot add touch. */
     private suspend fun prepareNewSessionInput(game: GameInfo?, settings: StreamSettings): StreamSettings {
-        val mode = resolveStreamInputModeAtLaunch(game, settings, allowWebsiteClientOverride = true)
+        val mode = resolveStreamInputModeAtLaunch(game, settings, newSession = true)
         val resolvedSettings = settings.forStreamInputMode(mode)
         // Keep user's settings intact on native touch launch
         _state.update { it.copy(activeStreamSettings = resolvedSettings) }
@@ -5603,14 +5604,17 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun resolveStreamInputModeAtLaunch(
         game: GameInfo?,
         settings: StreamSettings,
-        allowWebsiteClientOverride: Boolean = false,
+        newSession: Boolean = false,
     ): StreamInputMode {
         _state.value.streamInputModeAtLaunch?.let { return it }
         val providerSettings = settings.forProviderInput(_state.value.authSession?.provider?.code)
-        val nativeTouchAvailable = !androidTvProfile && shouldUseNativeTouch(
+        // A new VR host needs a gamepad even if the phone remembered native touch for this title.
+        // Keep the saved phone preference and the launch mode of any existing session intact.
+        val vrGamepad = newSession && preferVrGamepadAtLaunch(VrSession.enabled.value, game)
+        val nativeTouchAvailable = !androidTvProfile && !vrGamepad && shouldUseNativeTouch(
             _state.value.settings.androidTouch.effectiveNativeTouchMode(),
             game,
-            if (allowWebsiteClientOverride) providerSettings.forStreamInputMode(StreamInputMode.NativeTouch)
+            if (newSession) providerSettings.forStreamInputMode(StreamInputMode.NativeTouch)
             else providerSettings,
         )
         val connection = connectedPhysicalKeyboardMouse()
@@ -5622,7 +5626,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 nativeTouchAvailable = nativeTouchAvailable,
                 catalogTouchSupported = game?.let(::catalogClaimsTouchSupport) == true,
                 keyboardMouseConnected = connection.connected,
-                websiteClientMode = allowWebsiteClientOverride && providerSettings.browserClientMode,
+                websiteClientMode = newSession && providerSettings.browserClientMode,
             ),
         ) {
             val choice = CompletableDeferred<LaunchInputModeChoice>()

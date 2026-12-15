@@ -14,8 +14,11 @@ import android.view.PixelCopy
 import android.view.ViewTreeObserver
 import android.view.Window
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.layout.boundsInWindow
@@ -30,12 +33,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 internal val LocalVrFrames = staticCompositionLocalOf<VrFrames?> { null }
-internal enum class VrRegion { DOCK, KEYBOARD, CONTROLS, DIALOG, STATS }
+internal enum class VrRegion { DOCK, KEYBOARD, CONTROLS, DIALOG, STATS, LIBRARY }
 internal fun Modifier.vrStatsBounds() = vrBounds(VrRegion.STATS)
 internal fun Modifier.vrDockBounds() = vrBounds(VrRegion.DOCK)
 internal fun Modifier.vrKeyboardBounds() = vrBounds(VrRegion.KEYBOARD)
 internal fun Modifier.vrControlsBounds() = vrBounds(VrRegion.CONTROLS)
 internal fun Modifier.vrDialogBounds() = vrBounds(VrRegion.DIALOG)
+
+/** Give the two rows a taller source image, independent of a wide phone's aspect ratio.
+ * Keep the grid in the same composition when opening search, a dialog or the settings. */
+@Composable
+internal fun VrLibraryViewport(expanded: Boolean, content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val device = LocalDensity.current
+        val density = if (expanded) {
+            val scale = minOf(constraints.maxWidth / 800f, constraints.maxHeight / 526f)
+            remember(scale, device) { Density(scale.coerceAtLeast(.1f), device.fontScale) }
+        } else device
+        val viewport = if (expanded) Modifier.aspectRatio(800f / 526f).vrBounds(VrRegion.LIBRARY)
+            else Modifier.fillMaxSize()
+        Box(viewport) {
+            CompositionLocalProvider(LocalDensity provides density, content = content)
+        }
+    }
+}
 
 private fun Modifier.vrBounds(region: VrRegion) = composed {
     val frames = LocalVrFrames.current ?: return@composed this
@@ -121,7 +142,8 @@ internal class VrFrames {
         }
         val layout = if (hud) VrWindowLayout(width, height, stats = VrCrop(0, 0, width, height))
         else VrWindowLayout(w, h, bounds(VrRegion.DOCK), bounds(VrRegion.KEYBOARD),
-            bounds(VrRegion.CONTROLS), bounds(VrRegion.DIALOG), VrSession.dialogOpen)
+            bounds(VrRegion.CONTROLS), bounds(VrRegion.DIALOG), VrSession.dialogOpen,
+            library = bounds(VrRegion.LIBRARY))
         val frame = VrUiFrame(bitmap, layout, content, generation)
         copying = true
         dirty = false

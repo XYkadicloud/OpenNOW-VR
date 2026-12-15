@@ -1,6 +1,6 @@
 package com.opencloudgaming.opennow.vr
 
-import org.junit.Assert.assertArrayEquals
+import kotlin.math.atan2
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -95,26 +95,24 @@ class VrSpatialMeshTest {
     }
 
     @Test
-    fun bothEyesKeepAProjectedGapWithExtremeCinemaAndViewerSettings() {
+    fun bothEyesKeepAGapBesideTheUnmodifiedCinemaEvenWhenTurningRight() {
         val monitor = meshes(window.copy(stats = VrCrop(0, 0, 504, 640)), VrContent.GAME).single().positions
-        for (scale in listOf(.4f, 1f, 3f)) for (distance in listOf(.8f, 2.2f, 6f)) {
+        for (scale in listOf(.5f, 1f, 3f)) for (distance in listOf(.8f, 2.2f, 6f)) {
             for (aspect in listOf(.25f, 16f / 9f, 21f / 9f, 8f)) for (curve in listOf(0f, .5f, 1f)) {
                 for (offset in listOf(-1f, 0f, 1f)) {
                     val p = VrScreenGeometry.build(scale, distance, offset, curve, aspect).positions
                     val m = VrMatrix4.identity()
-                    VrWindowGeometry.fitBesideStats(m, distance, -p[0], VrScreenGeometry.halfHeight(scale),
-                        p[2] + distance, offset)
-                    assertEquals(m[0], m[5], 0f)
+                    VrWindowGeometry.placeStats(m, -p[0], -p[2], offset)
+                    assertEquals(1f, m[0] * m[0] + m[2] * m[2], 1e-5f)
+                    assertTrue(m[13].isFinite())
                     for (eye in listOf(-.04f, .04f)) {
-                        val left = (monitor.indices step 3).minOf { (monitor[it] - eye) / -monitor[it + 2] }
-                        for (i in p.indices step 3) {
-                            val depth = -(m[10] * p[i + 2] + m[14])
-                            val x = (p[i] * m[0] + m[12] - eye) / depth
-                            val y = (p[i + 1] * m[5] + m[13]) / depth
-                            assertTrue(depth > .1f)
-                            assertTrue(x > -.75f && x < left - .03f)
-                            assertTrue(y in -0.38f..0.38f)
+                        val left = (monitor.indices step 3).minOf {
+                            val x = m[0] * monitor[it] + m[8] * monitor[it + 2]
+                            val z = m[2] * monitor[it] + m[10] * monitor[it + 2]
+                            atan2(x - eye, -z)
                         }
+                        val right = (p.indices step 3).maxOf { atan2(p[it] - eye, -p[it + 2]) }
+                        assertTrue("screen $right overlaps monitor $left", left > right + .01f)
                     }
                 }
             }
@@ -122,21 +120,38 @@ class VrSpatialMeshTest {
     }
 
     @Test
-    fun gameDrawsOnlyTheClippedInwardFacingStatsMonitorOnTheRight() {
+    fun gameDrawsOnlyTheClippedStatsMonitor() {
         val layout = window.copy(keyboard = keyboard, controls = VrCrop(10, 10, 1910, 1070))
         assertTrue(meshes(layout, VrContent.GAME).isEmpty())
         assertTrue(meshes(layout.copy(stats = VrCrop(0, -80, 980, 1)), VrContent.GAME).isEmpty())
         val hud = meshes(layout.copy(stats = VrCrop(-10, -8, 980, 72)), VrContent.GAME).single()
         assertFalse(hud.triangles)
-        val p = hud.positions
-        assertEquals(12, p.size)
-        assertTrue((p.indices step 3).all { p[it] > 0f })
-        assertTrue(p[5] > p[2])
-        assertEquals(-p[1], p[7], 1e-6f)
-        val l = .5f / layout.width
-        val r = 979.5f / layout.width
-        val t = .5f / layout.height
-        val b = 71.5f / layout.height
-        assertArrayEquals(floatArrayOf(l, b, r, b, l, t, r, t), hud.uv, 1e-6f)
+        val u = hud.uv.indices step 2
+        val v = 1 until hud.uv.size step 2
+        assertEquals(.5f / layout.width, u.minOf { hud.uv[it] }, 1e-6f)
+        assertEquals(979.5f / layout.width, u.maxOf { hud.uv[it] }, 1e-6f)
+        assertEquals(.5f / layout.height, v.minOf { hud.uv[it] }, 1e-6f)
+        assertEquals(71.5f / layout.height, v.maxOf { hud.uv[it] }, 1e-6f)
+    }
+
+    @Test
+    fun libraryDockAndMonitorExcludeAllFourOpaqueCorners() {
+        val library = VrWindowLayout(2340, 1080, dock = VrCrop(390, 944, 1950, 1064),
+            library = VrCrop(349, 0, 1991, 1080))
+        val panels = meshes(library, VrContent.APP)
+        assertSeparated(panels)
+        val main = panels.first().positions
+        assertTrue((main[4] - main[1]) / -main[2] > .70f)
+        val stats = meshes(window.copy(stats = VrCrop(0, 0, 504, 640)), VrContent.GAME)
+        for (mesh in panels + stats) {
+            val uv = mesh.uv
+            val v = 1 until uv.size step 2
+            val top = v.minOf { uv[it] }
+            val bottom = v.maxOf { uv[it] }
+            for (i in listOf(0, uv.size - 4)) {
+                assertTrue(uv[i + 3] > top && uv[i + 1] < bottom)
+                assertTrue(uv[i + 3] < uv[i + 1])
+            }
+        }
     }
 }

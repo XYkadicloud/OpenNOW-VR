@@ -1,25 +1,32 @@
 package com.opencloudgaming.opennow.vr
 
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /** Build once per layout. One draw call for the entire bank of raised keycaps in each eye. */
 internal object VrSpatialMesh {
     private const val SEGMENTS = 24
+    private const val CORNER_STEPS = 10
     private val keys = VrKeyboardLayout().rows
 
     fun build(source: VrPlane): VrPlane {
-        if (source.bend <= 0f) return source
+        if (source.bend <= 0f && source.cornerHeight <= 0f) return source
         val p = source.positions
         val tex = source.uv
-        val radius = (p[3] - p[0]) / (2 * source.bend)
-        val vertexCount = if (source.keys) keys.sumOf { it.size } * 24 else (SEGMENTS + 1) * 2
+        val width = p[3] - p[0]
+        val height = hypot(p[7] - p[1], p[8] - p[2])
+        val radius = if (source.bend > 0f) width / (2 * source.bend) else 0f
+        val corner = minOf(source.cornerHeight * height, width * .49f, height * .49f)
+        val steps = if (corner > 0f) CORNER_STEPS else 0
+        val middle = if (source.bend > 0f) SEGMENTS else 1
+        val vertexCount = if (source.keys) keys.sumOf { it.size } * 24 else (middle + 1 + steps * 2) * 2
         val positions = FloatArray(vertexCount * 3)
         val uv = FloatArray(vertexCount * 2)
         var n = 0
         fun vertex(u: Float, v: Float) {
             val angle = (2 * u - 1) * source.bend
-            positions[3 * n] = radius * sin(angle)
+            positions[3 * n] = if (radius > 0f) radius * sin(angle) else p[0] + width * u
             positions[3 * n + 1] = p[7] + (p[1] - p[7]) * v
             positions[3 * n + 2] = p[8] + (p[2] - p[8]) * v + radius * (1 - cos(angle))
             uv[2 * n] = tex[0] + (tex[2] - tex[0]) * u
@@ -27,11 +34,21 @@ internal object VrSpatialMesh {
             n++
         }
         if (!source.keys) {
-            for (i in 0..SEGMENTS) {
-                val u = i.toFloat() / SEGMENTS
-                vertex(u, 1f)
-                vertex(u, 0f)
+            // PixelCopy includes the opaque Activity underneath Compose's rounded corners.
+            // Trim both edges of the strip along a circular arc, keeping UVs on the same arc.
+            val inset = corner / width
+            fun column(u: Float, cut: Float) {
+                vertex(u, 1f - cut)
+                vertex(u, cut)
             }
+            fun arc(i: Int, right: Boolean) {
+                val angle = (kotlin.math.PI * .5 * i / steps).toFloat()
+                val u = inset * (1f - cos(angle))
+                column(if (right) 1f - u else u, corner / height * (1f - sin(angle)))
+            }
+            for (i in 0 until steps) arc(i, false)
+            for (i in 0..middle) column(inset + (1f - 2f * inset) * i / middle, 0f)
+            for (i in steps - 1 downTo 0) arc(i, true)
         } else {
             // Triangulated octagons. Nothing is drawn in the gaps, so the live game or
             // environment remains visible even on devices with opaque Activity buffers.

@@ -37,12 +37,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
+import com.opencloudgaming.opennow.vr.VrLibraryViewport
 import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.vrDockBounds
 
 internal val VrAccent = Color(0xFF64E3FF)
 private val VrBackdrop = Brush.linearGradient(listOf(Color(0xFF132E43), SpaceInk, Color(0xFF11152B)))
 private val VrDockSurface = Brush.verticalGradient(listOf(Color(0xFF213549), Color(0xFF101C2E)))
+private val VrDockShape = RoundedCornerShape(28.dp)
 private val VrCoverFrame = Brush.linearGradient(listOf(SpaceWhite, VrAccent, Color(0xFF85AEFF)))
 private val VrCoverShade = Brush.verticalGradient(
     0f to Color.Transparent, .48f to Color.Transparent, 1f to Color(0x80030B14),
@@ -84,72 +86,76 @@ internal fun VrLibraryScreen(
         }
     }
     SpaceUiTheme(physicalControllerConnected = true) {
-        Column(
-            Modifier.fillMaxSize().background(VrBackdrop).testTag("vr-library")
-                .padding(bottom = if (editing) LocalVrKeyboardInset.current else 0.dp)
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .onPreviewKeyEvent { event ->
-                    if (!inputEnabled || editing) return@onPreviewKeyEvent false
-                    when {
-                        event.key == Key.ButtonX -> {
-                            if (event.type == KeyEventType.KeyUp) {
-                                if (dockFocused) content.requestFocus() else dock.requestFocus()
+        VrLibraryViewport(expanded = inputEnabled && !editing && shelf != VrShelf.Settings) {
+            Column(
+                Modifier.fillMaxSize().background(VrBackdrop).testTag("vr-library")
+                    .padding(bottom = if (editing) LocalVrKeyboardInset.current else 0.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .onPreviewKeyEvent { event ->
+                        if (!inputEnabled || editing) return@onPreviewKeyEvent false
+                        when {
+                            event.key == Key.ButtonX -> {
+                                if (event.type == KeyEventType.KeyUp) {
+                                    if (dockFocused) content.requestFocus() else dock.requestFocus()
+                                }
+                                true
                             }
-                            true
+                            event.key == Key.ButtonY && shelf != VrShelf.Settings -> {
+                                if (event.type == KeyEventType.KeyUp) editing = true
+                                true
+                            }
+                            else -> false
                         }
-                        event.key == Key.ButtonY && shelf != VrShelf.Settings -> {
-                            if (event.type == KeyEventType.KeyUp) editing = true
-                            true
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (shelf == VrShelf.Settings) {
+                        VrSettingsHub(state, viewModel, inputEnabled, content, dock)
+                    } else {
+                        shelves.SaveableStateProvider(shelf.name) {
+                            VrLibraryGrid(
+                                state, viewModel, inputEnabled, shelf, showMinimizedQueue, dock, content,
+                                editing = editing, onEditingChange = { editing = it },
+                                onSettings = { navigate(VrShelf.Settings) }, catalogControls = catalogControls,
+                            )
                         }
-                        else -> false
                     }
-                },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (shelf == VrShelf.Settings) {
-                    VrSettingsHub(state, viewModel, inputEnabled, content, dock)
-                } else {
-                    shelves.SaveableStateProvider(shelf.name) {
-                        VrLibraryGrid(
-                            state, viewModel, inputEnabled, shelf, showMinimizedQueue, dock, content,
-                            editing = editing, onEditingChange = { editing = it },
-                            onSettings = { navigate(VrShelf.Settings) }, catalogControls = catalogControls,
+                }
+                if (editing) return@Column
+                VrPadHints(shelf = shelf)
+                Row(
+                    Modifier.widthIn(max = 820.dp).fillMaxWidth()
+                        .then(if (inputEnabled) Modifier.vrDockBounds() else Modifier)
+                        .onFocusChanged { dockFocused = it.hasFocus }.focusGroup()
+                        .clip(VrDockShape).background(VrDockSurface)
+                        .border(1.dp, SpaceWhite.copy(.18f), VrDockShape)
+                        .padding(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    VrShelf.entries.forEach { target ->
+                        val (label, icon) = when (target) {
+                            VrShelf.Store -> R.string.nav_store to Icons.Outlined.Explore
+                            VrShelf.Library -> R.string.nav_library to Icons.Outlined.VideoLibrary
+                            VrShelf.Recent -> R.string.library_sort_recent to Icons.Outlined.History
+                            VrShelf.Favorites -> R.string.store_favorites to Icons.Outlined.FavoriteBorder
+                            VrShelf.Settings -> R.string.nav_settings to Icons.Outlined.Settings
+                        }
+                        VrControl(
+                            label = stringResource(label), icon = icon, selected = shelf == target,
+                            modifier = Modifier.weight(if (target == VrShelf.Recent) 1.46f else 1f)
+                                .focusProperties { up = content }
+                                .then(if (shelf == target) Modifier.focusRequester(dock) else Modifier),
+                            onClick = { if (shelf == target) content.requestFocus() else navigate(target) },
                         )
                     }
-                }
-            }
-            if (editing) return@Column
-            VrPadHints(shelf = shelf)
-            Row(
-                Modifier.widthIn(max = 820.dp).fillMaxWidth()
-                    .then(if (inputEnabled) Modifier.vrDockBounds() else Modifier)
-                    .onFocusChanged { dockFocused = it.hasFocus }.focusGroup()
-                    .background(VrDockSurface, RoundedCornerShape(28.dp))
-                    .border(1.dp, SpaceWhite.copy(.18f), RoundedCornerShape(28.dp))
-                    .padding(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                VrShelf.entries.forEach { target ->
-                    val (label, icon) = when (target) {
-                        VrShelf.Store -> R.string.nav_store to Icons.Outlined.Explore
-                        VrShelf.Library -> R.string.nav_library to Icons.Outlined.VideoLibrary
-                        VrShelf.Recent -> R.string.library_sort_recent to Icons.Outlined.History
-                        VrShelf.Favorites -> R.string.store_favorites to Icons.Outlined.FavoriteBorder
-                        VrShelf.Settings -> R.string.nav_settings to Icons.Outlined.Settings
+                    Box(Modifier.width(1.dp).height(22.dp).background(SpaceWhite.copy(.18f)))
+                    VrControl("2D", Icons.Outlined.Smartphone, Modifier.width(76.dp).focusProperties { up = content }) {
+                        VrSession.setEnabled(false)
                     }
-                    VrControl(
-                        label = stringResource(label), icon = icon, selected = shelf == target,
-                        modifier = Modifier.weight(if (target == VrShelf.Recent) 1.46f else 1f)
-                            .focusProperties { up = content }
-                            .then(if (shelf == target) Modifier.focusRequester(dock) else Modifier),
-                        onClick = { if (shelf == target) content.requestFocus() else navigate(target) },
-                    )
                 }
-                Box(Modifier.width(1.dp).height(22.dp).background(SpaceWhite.copy(.18f)))
-                VrControl("2D", Icons.Outlined.Smartphone, Modifier.width(76.dp)) { VrSession.setEnabled(false) }
             }
         }
     }
@@ -323,6 +329,7 @@ private fun VrLibraryGrid(
                     }
                 }
             } else {
+                val cards = remember(page.capacity) { List(page.capacity) { FocusRequester() } }
                 repeat(page.rows) { row ->
                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         repeat(page.columns) { col ->
@@ -332,10 +339,15 @@ private fun VrLibraryGrid(
                                 key(index) {
                                     VrCover(
                                         game, favorite = game.id in state.settings.favoriteGameIds,
-                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                        modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(cards[index])
                                             .then(if (index == slot) Modifier.focusRequester(content) else Modifier)
                                             .onFocusChanged { if (it.isFocused) focusedIndex = page.start + index }
-                                            .focusProperties { if (!editing && index + page.columns >= page.size) down = dock },
+                                            .focusProperties {
+                                                if (col == 0) start = FocusRequester.Cancel
+                                                if (col == page.columns - 1 || index == page.size - 1) end = FocusRequester.Cancel
+                                                if (row > 0) up = cards[index - page.columns]
+                                                if (!editing) down = page.slotBelow(index)?.let { cards[it] } ?: dock
+                                            },
                                     ) {
                                         focusedIndex = page.start + index
                                         viewModel.selectGame(game, if (shelf == VrShelf.Recent) StorePersonalRail.ContinuePlaying else null)

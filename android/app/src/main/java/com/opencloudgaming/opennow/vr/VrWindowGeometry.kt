@@ -1,5 +1,7 @@
 package com.opencloudgaming.opennow.vr
 
+import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -24,6 +26,7 @@ internal data class VrWindowLayout(
     val dialog: VrCrop? = null,
     val modal: Boolean = false,
     val stats: VrCrop? = null,
+    val library: VrCrop? = null,
 )
 
 internal data class VrPlane(
@@ -32,28 +35,23 @@ internal data class VrPlane(
     val bend: Float = 0f,
     val keys: Boolean = false,
     val triangles: Boolean = false,
+    /** Radius as a fraction of the panel height, before curvature or tilt. */
+    val cornerHeight: Float = 0f,
 )
 
 /** Each plane has its own depth in metres. Only the source texture is shared. */
 internal object VrWindowGeometry {
+    private const val MONITOR_WIDTH = .41f
+    private const val MONITOR_DEPTH = 1.85f
+
     fun build(layout: VrWindowLayout, content: VrContent): List<VrPlane> {
         if (layout.width < 2 || layout.height < 2) return emptyList()
         val full = VrCrop(0, 0, layout.width, layout.height)
         if (content == VrContent.GAME) {
             val stats = layout.stats?.inside(full) ?: return emptyList()
-            // A portrait monitor to the right of the cinema. Its outer edge turns towards
-            // the viewer. Both eyes see the same world points with their own eye transforms.
-            val depth = 1.85f
-            val h = minOf(.52f, .41f * stats.height / stats.width)
-            val monitor = plane(full, stats, depth, 0f, h, 0f)
-            val points = monitor.positions
-            val yaw = .43f
-            for (i in points.indices step 3) {
-                val x = points[i]
-                points[i] = .47f * depth + x * cos(yaw)
-                points[i + 2] += x * sin(yaw)
-            }
-            return listOf(monitor)
+            // Local coordinates. The renderer positions only this mesh when the game changes.
+            val h = minOf(.52f, MONITOR_WIDTH * stats.height / stats.width)
+            return listOf(plane(full, stats, MONITOR_DEPTH, 0f, h, 0f).copy(cornerHeight = 20f / 320f))
         }
         val keyboard = layout.keyboard?.inside(full)
         val dialog = layout.dialog?.inside(full)
@@ -63,13 +61,14 @@ internal object VrWindowGeometry {
         val lower = keyboard ?: dock
         val upper = full.copy(bottom = lower?.top ?: full.bottom)
         val typingInGame = content == VrContent.GAME_UI && keyboard != null && !modal
-        val main = (dialog ?: control ?: full.takeUnless { typingInGame })?.inside(upper)
+        val library = if (dock != null) layout.library?.inside(upper) else null
+        val main = (dialog ?: control ?: library ?: full.takeUnless { typingInGame })?.inside(upper)
         val foreground = modal || content == VrContent.GAME_UI
         val result = ArrayList<VrPlane>(2)
         // Use angular dimensions to keep panels apart even on very wide phones.
         val mainWidth = if (dialog != null) 1.07f else if (typingInGame) .99f else if (foreground) 1.12f else 1.34f
         val mainHeight = if (main == null) 0f else minOf(
-            if (keyboard != null) .43f else if (dock != null) .63f else .74f,
+            if (keyboard != null) .43f else if (library != null) .79f else if (dock != null) .63f else .74f,
             mainWidth * main.height / main.width,
         )
         val lowerHeight = if (lower == null) 0f else minOf(
@@ -80,13 +79,15 @@ internal object VrWindowGeometry {
         val center = if (typingInGame) -.125f else (lowerHeight + gap) / 2
         if (main != null) {
             result.add(plane(full, main, if (foreground) 1.48f else 1.92f, center, mainHeight, 0f)
-                .copy(bend = if (dialog != null) .14f else .30f))
+                .copy(bend = if (dialog != null) .14f else .30f,
+                    cornerHeight = if (library != null) .045f else 0f))
         }
         if (lower != null) {
             result.add(plane(full, lower, if (keyboard != null) 1.16f else 1.42f,
                 center - (mainHeight + lowerHeight) / 2 - gap, lowerHeight,
                 if (keyboard != null) .48f else .23f).copy(
                     bend = if (keyboard != null) .49f else .34f, keys = keyboard != null,
+                    cornerHeight = if (dock != null) 28f / 58f else 0f,
                 ))
         }
         return result
@@ -110,27 +111,18 @@ internal object VrWindowGeometry {
     }
 
     /**
-     * Fit the whole cinema left of the monitor without stretching the decoded image.
-     * Distances here are metres. The curved edge is the nearest point on the screen, so
-     * bounding it also bounds all interior vertices, even for a very wide curved screen.
-     * Recomputed only when the video mesh or passthrough layout changes.
+     * Rotate the monitor around the viewer to clear the actual right edge of the cinema.
+     * Only its model matrix changes. Even with a large screen or zoom, looking right reveals
+     * the rest of the monitor without shifting the game. Allow for both eyes at short distances.
      */
-    fun fitBesideStats(
-        out: FloatArray, distance: Float, halfWidth: Float, halfHeight: Float, edgeRise: Float,
-        verticalOffset: Float,
-    ) {
-        val d = distance.coerceAtLeast(1.65f)
-        val k = minOf(d / distance, .45f * d / (halfWidth + .45f * edgeRise),
-            .36f * d / (halfHeight + .36f * edgeRise))
-        val near = d - k * edgeRise
-        val room = (.37f * near - k * halfHeight).coerceAtLeast(0f)
+    fun placeStats(out: FloatArray, edgeX: Float, edgeDepth: Float, centerY: Float) {
+        val yaw = atan2(edgeX, edgeDepth) + atan(MONITOR_WIDTH / 2) + .055f
         VrMatrix4.identityInto(out)
-        out[0] = k
-        out[5] = k
-        out[10] = k
-        out[12] = minOf(0f, .195f * near - k * halfWidth)
-        out[13] = (k * verticalOffset).coerceIn(-room, room) - k * verticalOffset
-        out[14] = k * distance - d
+        out[0] = cos(yaw)
+        out[2] = sin(yaw)
+        out[8] = -out[2]
+        out[10] = out[0]
+        out[13] = MONITOR_DEPTH * centerY / kotlin.math.hypot(edgeX, edgeDepth).coerceAtLeast(.1f)
     }
 
     /** Center the crop within this eye, including the odd pixel on odd-width displays. */

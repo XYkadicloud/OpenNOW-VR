@@ -3,17 +3,23 @@ package com.opencloudgaming.opennow
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -41,6 +47,7 @@ class VrStreamControlsInstrumentedTest {
         compose.runOnUiThread {
             VrSession.openStreamControls = null
             VrSession.sendGameKey = null
+            VrSession.dialogOpen = false
             VrSession.setEnabled(false)
             VrSession.setStreamContent(ready = false, overlayOpen = false)
         }
@@ -108,6 +115,30 @@ class VrStreamControlsInstrumentedTest {
         pressKeyboardKey(VrKeys.BUTTON_A)
         compose.waitUntil(5_000) { draft.value.text.isNotEmpty() }
         compose.runOnIdle { assertEquals("q", draft.value.text) }
+    }
+
+    @Test fun gameTakesFocusWithoutClickingOnEntryAndAfterReturningFromUi() {
+        compose.runOnUiThread {
+            VrSession.setStreamContent(ready = true, overlayOpen = false)
+            VrSession.setEnabled(true)
+        }
+        compose.setContent {
+            Box(Modifier.fillMaxSize().testTag("game").vrStreamGamepadFocus(true))
+        }
+        val focusedGame = compose.onNode(hasTestTag("game") and isFocused())
+        focusedGame.assertExists()
+        compose.runOnIdle { VrSession.setMenuOpen(true) }
+        focusedGame.assertDoesNotExist()
+        compose.runOnIdle { VrSession.setMenuOpen(false) }
+        focusedGame.assertExists()
+        compose.runOnIdle { VrSession.dialogOpen = true }
+        focusedGame.assertDoesNotExist()
+        compose.runOnIdle { VrSession.dialogOpen = false }
+        focusedGame.assertExists()
+        compose.runOnIdle { VrSession.setStreamContent(ready = false, overlayOpen = false) }
+        focusedGame.assertDoesNotExist()
+        compose.runOnIdle { VrSession.setStreamContent(ready = true, overlayOpen = false) }
+        focusedGame.assertExists()
     }
 
     @Test fun firstConfirmOpensStreamEditorAndVrKeyEditsItsDraft() {

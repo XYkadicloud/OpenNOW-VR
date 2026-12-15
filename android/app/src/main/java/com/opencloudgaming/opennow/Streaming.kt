@@ -1192,21 +1192,24 @@ class NativeStreamClient(
 
     private val textFallbackKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<Int, Int, Int>>()
 
-    fun dispatchKey(event: KeyEvent): Boolean {
+    fun dispatchKey(event: KeyEvent, vrGame: Boolean = false): Boolean {
         // Before the WebRTC input channel opens, leave keyboard events available to Android and
         // Compose. Consuming them here makes queue/desktop UI look completely unresponsive.
         val inputReady = hasReadyInputChannel()
         val controllerInput = event.isControllerInputDevice()
         val controllerKeyCode = GamepadButtonMapping.resolveKeyCode(event.keyCode, event.scanCode, controllerInput)
         val receivedAtMs = SystemClock.uptimeMillis()
-        if (!inputReady) {
+        // A stick or held button may never repeat. Keep just the current physical state for
+        // the handshake snapshot. Never replay a completed tap or synthesize a mouse click.
+        val gamepad = NativeStreamInputRouter.shouldRouteKeyAsGamepad(controllerInput, controllerKeyCode)
+        if (!inputReady && !(gamepad && canTrackPendingVrPad(vrGame))) {
             if (controllerInput) recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = false, routed = false, handled = false)
             return false
         }
-        if (NativeStreamInputRouter.shouldRouteKeyAsGamepad(controllerInput, controllerKeyCode)) {
+        if (gamepad) {
             val handled = dispatchGamepadKey(event, controllerKeyCode)
-            recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = true, routed = true, handled = handled)
-            if (handled) return true
+            recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = inputReady, routed = true, handled = handled)
+            if (!inputReady || handled) return true
         } else if (controllerInput) {
             val consume = NativeStreamInputRouter.shouldConsumeUnmappedGamepadButton(controllerInput, event.keyCode)
             recordControllerKey(event, controllerKeyCode, receivedAtMs, ready = true, routed = false, handled = consume)
@@ -1321,10 +1324,17 @@ class NativeStreamClient(
         return sent
     }
 
-    fun dispatchMotion(event: MotionEvent): Boolean {
+    private fun canTrackPendingVrPad(vrGame: Boolean) =
+        vrGame && !released && !controllerMouseEmulationActive && !controllerMouseAssistActive
+
+    fun dispatchMotion(event: MotionEvent, vrGame: Boolean = false): Boolean {
         // Mouse/controller events must fall through to native UI until cloud input is ready.
         if (!hasReadyInputChannel()) {
             if (event.isGamepadMotionEvent()) {
+                if (canTrackPendingVrPad(vrGame)) {
+                    dispatchJoystick(event)
+                    return true
+                }
                 NativeInputDiagnostics.controllerSample("controller.motion-not-ready.${event.deviceId}") {
                     "physical gamepad motion inputId=${event.deviceId} inputReady=false " + inputChannelStateSummary()
                 }
@@ -4454,6 +4464,7 @@ class NativeStreamClient(
         controllerId: Int = if (settings.multiControllerEnabled) 0 else activeControllerId,
         trackPhysicalStickRelease: Boolean = false,
     ): Boolean {
+        if (VrSession.enabled.value && !inputHandshakeReady) return false
         if (!canSendInput(partiallyReliable = false, fallbackToReliable = true)) return false
         val state = physicalGamepadStates[controllerId]
         val immediateControllerId = synchronized(gamepadStateBurstLock) {
@@ -4505,7 +4516,13 @@ class NativeStreamClient(
     }
 
     private fun sendCurrentGamepadState(controllerId: Int = if (settings.multiControllerEnabled) 0 else activeControllerId): Boolean {
-        val partiallyReliable = canSendGamepadPartiallyReliable(controllerId)
+        // Keep separate local caches for composite pads and for players switching controllers.
+        // A delayed flush from the previous device must not overwrite the active player's input.
+        val inVr = VrSession.enabled.value
+        if (inVr && !hasReadyInputChannel()) return false
+        val hostSlot = gamepadHostSlot(controllerId, activeControllerId, settings.multiControllerEnabled, inVr)
+            ?: return false
+        val partiallyReliable = canSendGamepadPartiallyReliable(hostSlot)
         val physical = physicalGamepadStates[controllerId]
         val includeVirtual = !settings.multiControllerEnabled || controllerId == 0
         val buttons =
@@ -4526,9 +4543,9 @@ class NativeStreamClient(
             controllerMouseAssistActive && controllerId == activeControllerId -> 0
             else -> physical.rightStickY
         }
-        val bitmap = currentGamepadBitmap(controllerId)
+        val bitmap = currentGamepadBitmap(controllerId, hostSlot)
         val packet = inputEncoder.encodeGamepadState(
-            controllerId = controllerId,
+            controllerId = hostSlot,
             buttons = buttons,
             leftTrigger = leftTrigger,
             rightTrigger = rightTrigger,
@@ -4551,7 +4568,7 @@ class NativeStreamClient(
             key = "controller.packet.$controllerId",
             minimumIntervalMs = GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS,
         ) {
-            "gamepad packet slot=$controllerId sent=$sent partialRequested=$partiallyReliable " +
+            "gamepad packet slot=$controllerId hostSlot=$hostSlot sent=$sent partialRequested=$partiallyReliable " +
                 "bitmap=$bitmap buttons=$buttons triggers=$leftTrigger,$rightTrigger " +
                 "left=$leftStickX,$leftStickY right=$rightStickX,$rightStickY " +
             "physicalActive=$physicalControllerActive virtualVisible=${includeVirtual && virtualControllerVisible} " +
@@ -4940,7 +4957,11 @@ class NativeStreamClient(
         if (connected && !physicalControllerActive && controllerSlots.isEmpty()) {
             activeControllerId = controllerIdFor(connectedDevices.first().id)
         }
-        if (physicalControllerActive && (!connected || activeControllerDisconnected)) {
+        val inVr = VrSession.enabled.value
+        val resetActivePad = (physicalControllerActive && (!connected || activeControllerDisconnected)) ||
+            (inVr && activeControllerDisconnected)
+        if (resetActivePad) {
+            if (inVr) releaseControllerMouseButtons()
             clearPhysicalControllerInputState()
             if (connected) {
                 activeControllerId = controllerIdFor(connectedDevices.first().id)
@@ -4951,6 +4972,9 @@ class NativeStreamClient(
             // The host learns controller presence from the full bitmap in each snapshot.
             // Publish additions and removals even before either player moves a stick.
             (newlyAssignedSlots + removedControllerSlots.values).distinct().forEach(::sendCurrentGamepadState)
+        } else if (inVr && connectionChanged && !resetActivePad) {
+            // Register the physical pad before its first press, even when finger mouse is idle.
+            sendCurrentGamepadState()
         }
         updateHapticsAdvertisement(force = connectionChanged)
     }
@@ -4990,6 +5014,10 @@ class NativeStreamClient(
         refreshConnectedPhysicalControllers()
         if (!hasAnyControllerState()) return
         val sent = sendCurrentGamepadState()
+        if (VrSession.enabled.value && settings.multiControllerEnabled) {
+            // Slot zero was primed above. Other players may also be holding a non-repeating key.
+            controllerSlots.values.filter { it != 0 }.distinct().forEach(::sendCurrentGamepadState)
+        }
         NativeInputDiagnostics.addRetained(
             key = "controller.prime",
             message = "gamepad state prime reason=$reason sent=$sent connected=$physicalControllerConnected active=$physicalControllerActive slot=$activeControllerId ${inputChannelStateSummary()}",
@@ -5051,7 +5079,7 @@ class NativeStreamClient(
         if (!isStop && lastRumbleEffectAtMs[slot] != 0L && now - lastRumbleEffectAtMs[slot] <= RUMBLE_THROTTLE_MS) {
             return
         }
-        val device = findHapticControllerDevice(slot)
+        val device = findHapticControllerDevice(if (VrSession.enabled.value && !settings.multiControllerEnabled) activeControllerId else slot)
         val outputTarget = selectHapticsOutputTarget(
             vibrationEnabled = vibrationEnabled,
             controllerRumbleAvailable = device != null,
@@ -5306,7 +5334,7 @@ class NativeStreamClient(
                 AndroidControllerInput.isControllerDevice(device) || device.id in controllerSlots
             }
 
-    private fun currentGamepadBitmap(controllerId: Int): Int {
+    private fun currentGamepadBitmap(controllerId: Int, hostSlot: Int): Int {
         val virtualConnected = virtualControllerVisible ||
             virtualButtons != 0 ||
             virtualLeftTrigger != 0 ||
@@ -5333,7 +5361,7 @@ class NativeStreamClient(
             null
         }
         return androidGamepadConnectionBitmap(
-            controllerId = id,
+            controllerId = hostSlot,
             connected = true,
             physicalControllerFamily = physicalFamily,
             playStationRumbleCompatibility = playStationRumbleCompatibility,

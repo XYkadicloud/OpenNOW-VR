@@ -47,6 +47,12 @@ internal class VrShelfPage(count: Int, val columns: Int, requested: Int, val row
 
     fun focusSlot(requestedSlot: Int) = requestedSlot.coerceIn(0, (size - 1).coerceAtLeast(0))
 
+    /** A short last row takes focus at its nearest card. Only the bottom row leads to the dock. */
+    fun slotBelow(slot: Int): Int? {
+        val nextRow = (slot / columns + 1) * columns
+        return if (nextRow < size) focusSlot(slot + columns) else null
+    }
+
     companion object {
         fun forGrid(count: Int, widthDp: Int, heightDp: Int, focusedIndex: Int): VrShelfPage {
             val columns = if (widthDp >= 840) 4 else 3

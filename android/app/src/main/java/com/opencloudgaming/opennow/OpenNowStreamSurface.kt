@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -84,6 +87,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +105,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
+import com.opencloudgaming.opennow.vr.VrContent
 import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.vrControlsBounds
 import kotlinx.coroutines.Dispatchers
@@ -153,7 +158,7 @@ internal fun StreamScreen(
     var audioMuted by remember { mutableStateOf(false) }
     var touchLayoutEditing by remember(gameLayoutKey, activeTouchLayout?.id) { mutableStateOf(false) }
     var statusBarDragging by remember(inVr, session?.sessionId) { mutableStateOf(false) }
-    var streamGuideOpen by remember(session?.sessionId) { mutableStateOf(false) }
+    var streamGuideOpen by remember(session?.sessionId, inVr) { mutableStateOf(false) }
     var streamGuideStep by remember(session?.sessionId) { mutableStateOf(StreamGuideStep.OpenControls) }
     val vrPreferences by VrSession.settings.collectAsStateWithLifecycle()
     var phoneStats by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
@@ -239,11 +244,14 @@ internal fun StreamScreen(
         allowWithPhysicalMouse = showTouchControlsWithPhysicalMouse || keyboardModeEnabled,
     ) && !nativeTouchActive && (!nativeTouchProvisionedForSession || keyboardModeEnabled)
     val touchControlsShortcutAvailable = touchControlsShortcutEnabled && touchControlsVisible
-    val virtualGamepadVisible = touchControlsVisible && !keyboardModeEnabled
+    // In Cardboard, taps only recenter the headset. Keep the layout available to the editor,
+    // but never advertise an invisible controller or let finger mouse suppress pad keepalives.
+    val gameplayTouchEnabled = touchInputEnabled && !inVr
+    val virtualGamepadVisible = !inVr && touchControlsVisible && !keyboardModeEnabled
     val touchMouseActive = touchMouseEnabledForStream(
         touch = state.settings.androidTouch,
         streamReady = streamReady,
-        touchInputEnabled = touchInputEnabled,
+        touchInputEnabled = gameplayTouchEnabled,
         nativeTouchActive = nativeTouchActive,
         virtualGamepadVisible = virtualGamepadVisible,
     )
@@ -367,9 +375,6 @@ internal fun StreamScreen(
     }
     val streamOverlayOpen = controlsOpen || exitConfirmOpen || keyboardOpen || streamGuideOpen ||
         physicalControllerPromptOpen || (!inVr && inputModePromptOpen != null) || touchLayoutEditing || statusBarDragging
-    androidx.compose.runtime.SideEffect {
-        VrSession.setStreamContent(streamReady && session != null && state.activeSessionDecision == null, streamOverlayOpen)
-    }
     DisposableEffect(Unit) {
         onDispose { VrSession.setStreamContent(false, false) }
     }
@@ -608,8 +613,11 @@ internal fun StreamScreen(
         }
     }
 
-    LaunchedEffect(streamReady, streamOverlayOpen, streamGuideOpen, streamGuideStep, touchLayoutEditing, inVr) {
+    // Publish both routing decisions in the same UI commit. A delayed second gate can drop
+    // the first DOWN or stick sample after the headset has already returned to the game.
+    androidx.compose.runtime.SideEffect {
         NativeStreamInputRouter.setStreamUiActive(streamReady && streamOverlayOpen)
+        VrSession.setStreamContent(streamReady && session != null && state.activeSessionDecision == null, streamOverlayOpen)
         NativeStreamInputRouter.setSystemMenuHandler {
             openControls("input-shortcut")
         }
@@ -796,7 +804,7 @@ internal fun StreamScreen(
             experimentalSlideDirectClick = state.settings.androidTouch.experimentalSlideDirectClick,
         )
     }
-    val nativeTouchRoutingEnabled = streamReady && touchInputEnabled && nativeTouchActive
+    val nativeTouchRoutingEnabled = streamReady && gameplayTouchEnabled && nativeTouchActive
     LaunchedEffect(
         session?.sessionId,
         streamReady,
@@ -834,10 +842,10 @@ internal fun StreamScreen(
         }
     }
 
-    LaunchedEffect(touchMouseActive, nativeTouchActive, directClickEnabled, streamReady, touchInputEnabled, streamOverlayOpen) {
+    LaunchedEffect(touchMouseActive, nativeTouchActive, directClickEnabled, streamReady, gameplayTouchEnabled, streamOverlayOpen) {
         NativeStreamInputRouter.setCaptureAllTouch(
             streamReady &&
-                touchInputEnabled &&
+                gameplayTouchEnabled &&
                 (touchMouseActive || nativeTouchActive || directClickEnabled) &&
                 !streamOverlayOpen,
         )
@@ -979,6 +987,7 @@ internal fun StreamScreen(
             QueueLoadingScreen(state, viewModel)
         } else {
             StreamVideoSurface(
+                modifier = Modifier.vrStreamGamepadFocus(inVr && touchInputEnabled && !streamOverlayOpen),
                 client = client,
                 inputLayout = inputLayout,
                 settings = streamSettings,
@@ -1745,6 +1754,18 @@ internal fun formatSessionTimerDuration(totalSeconds: Int): String {
 private fun formatSessionWarningThreshold(thresholdSeconds: Int): String {
     val minutes = thresholdSeconds / 60
     return if (minutes == 1) "1 minute" else "$minutes minutes"
+}
+
+/** Focus the Compose container without making either SurfaceView an input target. */
+@Composable
+internal fun Modifier.vrStreamGamepadFocus(enabled: Boolean): Modifier {
+    if (!enabled) return this
+    val content by VrSession.content.collectAsStateWithLifecycle()
+    val menu by VrSession.menuOpen.collectAsStateWithLifecycle()
+    if (menu || content != VrContent.GAME || !LocalWindowInfo.current.isWindowFocused) return this
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { requestFocusWithRetry(focus, initialDelayMs = 0) }
+    return focusRequester(focus).focusable()
 }
 
 @Composable
