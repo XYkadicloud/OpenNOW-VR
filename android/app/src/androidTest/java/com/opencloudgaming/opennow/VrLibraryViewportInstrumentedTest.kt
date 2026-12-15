@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -84,10 +83,12 @@ class VrLibraryViewportInstrumentedTest {
                             VrControl("2D", Icons.Outlined.Smartphone, Modifier.testTag("dock")) {}
                         }
                     }
-                    LaunchedEffect(Unit) { requestFocusWithRetry(third, initialDelayMs = 0) }
                 }
             }
         }
+        // BoxWithConstraints creates its cards during measurement. Start the navigation
+        // sequence once all six focus targets have attached, as in the populated catalog.
+        compose.runOnIdle { assertTrue(third.requestFocus()) }
         compose.onNodeWithTag("card-2").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         val sixth = compose.onNodeWithTag("card-5")
         sixth.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
