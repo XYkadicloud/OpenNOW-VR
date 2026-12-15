@@ -117,6 +117,23 @@ class VrStreamControlsInstrumentedTest {
         compose.runOnIdle { assertEquals("q", draft.value.text) }
     }
 
+    @Test fun switchingModesReleasesHeldButtonsUsingThePreviousHostSlot() {
+        compose.runOnUiThread {
+            val oldOwnerChanged = VrSession.onInputOwnerChanged
+            val releasedSlots = mutableListOf<Int?>()
+            try {
+                VrSession.onInputOwnerChanged = {
+                    releasedSlots.add(gamepadHostSlot(1, 1, multiController = false, inVr = VrSession.enabled.value))
+                }
+                VrSession.setEnabled(true)
+                VrSession.setEnabled(false)
+                assertEquals(listOf(1, 0), releasedSlots)
+            } finally {
+                VrSession.onInputOwnerChanged = oldOwnerChanged
+            }
+        }
+    }
+
     @Test fun gameTakesFocusWithoutClickingOnEntryAndAfterReturningFromUi() {
         compose.runOnUiThread {
             VrSession.setStreamContent(ready = true, overlayOpen = false)
@@ -125,20 +142,23 @@ class VrStreamControlsInstrumentedTest {
         compose.setContent {
             Box(Modifier.fillMaxSize().testTag("game").vrStreamGamepadFocus(true))
         }
-        val focusedGame = compose.onNode(hasTestTag("game") and isFocused())
-        focusedGame.assertExists()
+        val focusedGame = hasTestTag("game") and isFocused()
+        fun awaitGameFocus() = compose.waitUntil(5_000) {
+            compose.onAllNodes(focusedGame).fetchSemanticsNodes().isNotEmpty()
+        }
+        awaitGameFocus()
         compose.runOnIdle { VrSession.setMenuOpen(true) }
-        focusedGame.assertDoesNotExist()
+        compose.onNode(focusedGame).assertDoesNotExist()
         compose.runOnIdle { VrSession.setMenuOpen(false) }
-        focusedGame.assertExists()
+        awaitGameFocus()
         compose.runOnIdle { VrSession.dialogOpen = true }
-        focusedGame.assertDoesNotExist()
+        compose.onNode(focusedGame).assertDoesNotExist()
         compose.runOnIdle { VrSession.dialogOpen = false }
-        focusedGame.assertExists()
+        awaitGameFocus()
         compose.runOnIdle { VrSession.setStreamContent(ready = false, overlayOpen = false) }
-        focusedGame.assertDoesNotExist()
+        compose.onNode(focusedGame).assertDoesNotExist()
         compose.runOnIdle { VrSession.setStreamContent(ready = true, overlayOpen = false) }
-        focusedGame.assertExists()
+        awaitGameFocus()
     }
 
     @Test fun firstConfirmOpensStreamEditorAndVrKeyEditsItsDraft() {
