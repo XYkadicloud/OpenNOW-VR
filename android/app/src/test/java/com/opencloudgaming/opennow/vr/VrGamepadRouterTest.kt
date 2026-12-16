@@ -38,7 +38,7 @@ class VrGamepadRouterTest {
         for (key in listOf(VrKeys.BUTTON_START, VrKeys.BUTTON_SELECT, VrKeys.BUTTON_MODE)) {
             assertEquals(VrCommand.Consumed, router.gameKey(key, 0L))
             assertEquals(VrCommand.Consumed, router.gameKey(key, 230L))
-            assertEquals(VrCommand.GameTap, router.gameKey(key, 499L, up = true))
+            assertEquals(VrCommand.GameTap(key), router.gameKey(key, 499L, up = true))
             assertNull(router.nextHoldMs())
             assertEquals(VrCommand.Consumed, router.gameKey(key, 550L, up = true))
             router.gameKey(key, 600L)

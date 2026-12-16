@@ -885,6 +885,10 @@ object NativeStreamInputRouter {
     fun dispatchVrGameKey(event: KeyEvent): Boolean =
         !streamUiActive && client?.dispatchKey(event, vrGame = true) == true
 
+    /** Function keys from the VR stream keyboard use the game's keyboard channel while the editor owns focus. */
+    fun dispatchVrKeyboardKey(event: KeyEvent): Boolean =
+        streamUiActive && client?.dispatchKey(event) == true
+
     fun dispatchVrGameMotion(event: MotionEvent): Boolean =
         !streamUiActive && client?.dispatchMotion(event, vrGame = true) == true
 

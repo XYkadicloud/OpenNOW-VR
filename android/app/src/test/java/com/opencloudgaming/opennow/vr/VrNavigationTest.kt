@@ -238,4 +238,36 @@ class VrNavigationTest {
         assertTrue(VrKeyboardLayout.SUBMIT in labels)
         assertTrue(VrKeyboardLayout.SPACE in labels)
     }
+
+    @Test fun streamKeyboardFunctionPageMapsCommonKeysAndKeepsMeshRowsAligned() {
+        val keyboard = VrKeyboardLayout(stream = true)
+        assertEquals(keyboard.rows.map { it.size }, keyboard.toggleFunctions().rows.map { it.size })
+        val functions = keyboard.toggleFunctions()
+        assertEquals("Tab", functions.copy(row = 1, column = 0).functionKey?.label)
+        assertEquals(android.view.KeyEvent.KEYCODE_TAB, functions.copy(row = 1, column = 0).functionKey?.keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_F12, functions.copy(row = 1, column = 3).functionKey?.keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_SHIFT_LEFT, functions.copy(row = 2, column = 2).functionKey?.keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_V, functions.copy(row = 3, column = 2).functionKey?.keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_CTRL_LEFT, functions.copy(row = 3, column = 2).functionKey?.modifier)
+        assertEquals(android.view.KeyEvent.KEYCODE_ESCAPE, functions.copy(row = 1, column = 1).functionKey?.keyCode)
+        assertEquals(VrKeyboardLayout.PAGE, functions.rows.last()[1])
+        assertTrue(functions.copy(row = 4, column = 0).selected == VrKeyboardLayout.LETTERS)
+        assertTrue(functions.copy(row = 4, column = 1).togglePage().symbols)
+    }
+
+    @Test fun streamKeyboardModifierLatchBuildsAndClearsMetaState() {
+        var modifiers = emptySet<Int>()
+        modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_CTRL_LEFT)
+        modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_SHIFT_LEFT)
+        assertEquals(android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON or
+            android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_LEFT_ON,
+            vrKeyboardMetaState(modifiers))
+
+        modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_SHIFT_LEFT)
+        assertEquals(android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON,
+            vrKeyboardMetaState(modifiers))
+        modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_CTRL_LEFT)
+        assertEquals(0, vrKeyboardMetaState(modifiers))
+        assertEquals(modifiers, toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_ALT_RIGHT))
+    }
 }

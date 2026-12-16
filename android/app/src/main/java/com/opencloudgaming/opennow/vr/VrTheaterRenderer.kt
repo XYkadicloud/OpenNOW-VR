@@ -1395,7 +1395,9 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         val right = gameTx + gameScaleX * screenRight
         val centerY = gameTy + gameScaleY * s.screenVerticalOffset
         val halfHeight = u * gameScaleY
-        if (right * d2 >= (ccx + cw) * screenEdgeDepth) {
+        if (uiTexture.compactStats) {
+            VrWindowGeometry.placeCompactStats(statsPairedModel, gameTx, d2, centerY, halfHeight)
+        } else if (right * d2 >= (ccx + cw) * screenEdgeDepth) {
             VrWindowGeometry.placeStats(statsPairedModel, right, screenEdgeDepth, centerY, halfHeight)
         } else {
             VrWindowGeometry.placeStats(statsPairedModel, ccx + cw, d2, centerY, halfHeight)
@@ -1695,8 +1697,13 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (!lastMenuOpen) {
             screenRight = -mesh.positions[0]
             screenEdgeDepth = -mesh.positions[2]
-            VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset,
-                VrScreenGeometry.halfHeight(s.screenScale))
+            if (uiTexture.compactStats) {
+                VrWindowGeometry.placeCompactStats(statsModel, 0f, s.screenDistanceMeters,
+                    s.screenVerticalOffset, VrScreenGeometry.halfHeight(s.screenScale))
+            } else {
+                VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset,
+                    VrScreenGeometry.halfHeight(s.screenScale))
+            }
             if (s.passthroughEnabled) ptConfigDirty = true
         }
         positionBuffer.clear()

@@ -3,6 +3,7 @@ package com.opencloudgaming.opennow
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -40,6 +41,7 @@ import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.VrVideoSurfaceRegistry
 import com.opencloudgaming.opennow.vr.VrViewerMode
 import com.opencloudgaming.opennow.vr.VrWorkspace
+import com.opencloudgaming.opennow.vr.vrShortcutKey
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -314,6 +316,54 @@ class VrStreamControlsInstrumentedTest {
             assertEquals(1, openedAt.size)
             assertTrue(gameKeys.isEmpty())
         }
+    }
+
+    @Test fun shortStartAndOptionsReachTheGameWithTimeBetweenPressAndRelease() {
+        showPanel(startInGame = true)
+        val sent = mutableListOf<KeyEvent>()
+        compose.runOnIdle {
+            VrSession.sendGameKey = { sent.add(it) }
+            val keys = listOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_START)
+            for ((index, key) in keys.withIndex()) {
+                val source = if (index == 0) InputDevice.SOURCE_KEYBOARD else InputDevice.SOURCE_GAMEPAD
+                val time = SystemClock.uptimeMillis()
+                val down = KeyEvent(time, time, KeyEvent.ACTION_DOWN, key, 0, 0, index + 42, 0, 0, source)
+                val normalized = vrShortcutKey(key, controller = true)
+                assertTrue(VrSession.onKeyEvent(down, normalized))
+                assertTrue(VrSession.onKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP), normalized))
+            }
+            assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_DOWN), sent.map { it.action })
+        }
+        compose.waitUntil(5_000) { compose.runOnUiThread { sent.size == 4 } }
+        compose.runOnIdle {
+            for (id in 42..43) {
+                val pair = sent.filter { it.deviceId == id }
+                assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), pair.map { it.action })
+                assertTrue(pair.all { it.keyCode == VrKeys.BUTTON_START && it.source == VrKeys.SOURCE_GAMEPAD })
+                assertTrue(pair.last().eventTime - pair.first().eventTime >= VrKeys.GAME_TAP_MS)
+            }
+            assertEquals(VrContent.GAME, VrSession.content.value)
+        }
+    }
+
+    @Test fun pendingTapsNeverOverlapIntoGuideAndReleaseBeforeInputChangesOwners() {
+        showPanel(startInGame = true)
+        val sent = mutableListOf<Pair<Int, Int>>()
+        compose.runOnIdle {
+            VrSession.sendGameKey = { sent.add(it.keyCode to it.action) }
+            for (key in listOf(VrKeys.BUTTON_START, VrKeys.BUTTON_SELECT)) {
+                val time = SystemClock.uptimeMillis()
+                assertTrue(VrSession.onKeyEvent(gamepadEvent(key, KeyEvent.ACTION_DOWN, time)))
+                assertTrue(VrSession.onKeyEvent(gamepadEvent(key, KeyEvent.ACTION_UP, time)))
+            }
+            VrSession.setMenuOpen(true)
+            assertEquals(listOf(
+                VrKeys.BUTTON_START to KeyEvent.ACTION_DOWN, VrKeys.BUTTON_START to KeyEvent.ACTION_UP,
+                VrKeys.BUTTON_SELECT to KeyEvent.ACTION_DOWN, VrKeys.BUTTON_SELECT to KeyEvent.ACTION_UP,
+            ), sent)
+        }
+        compose.waitUntil(2_000) { compose.runOnUiThread { sent.size == 4 } }
+        compose.runOnIdle { assertEquals(4, sent.size) }
     }
 
     @Test fun togglingStatsPreservesFocusOnTheWayToFullControls() {

@@ -143,7 +143,8 @@ internal class VrFrames {
             old?.recycle()
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         }
-        val layout = if (hud) VrWindowLayout(width, height, stats = VrCrop(0, 0, width, height))
+        val layout = if (hud) VrWindowLayout(width, height, stats = VrCrop(0, 0, width, height),
+            compactStats = area.width > area.height * 2)
         else VrWindowLayout(w, h, bounds(VrRegion.DOCK), bounds(VrRegion.KEYBOARD),
             bounds(VrRegion.CONTROLS), bounds(VrRegion.DIALOG), VrSession.dialogOpen,
             library = bounds(VrRegion.LIBRARY),

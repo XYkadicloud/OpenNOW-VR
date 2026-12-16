@@ -187,6 +187,7 @@ class MainActivity : ComponentActivity() {
         }
         VrSession.openStreamControls = NativeStreamInputRouter::openVrStreamControls
         VrSession.sendGameKey = NativeStreamInputRouter::dispatchVrGameKey
+        VrSession.sendKeyboardKey = NativeStreamInputRouter::dispatchVrKeyboardKey
         VrSession.onAxesCanceled = { deviceId ->
             if (vrStick.cancel(deviceId)) vrRepeatJob?.cancel()
         }
@@ -490,9 +491,7 @@ class MainActivity : ComponentActivity() {
         mascotActivity.onMotion(event)
         // A DualShock touchpad can share the gamepad's device id. Its X/Y coordinates are
         // pointer pixels, not stick values, and a touch must not cancel a pending trigger hold.
-        if (VrSession.enabled.value && !AndroidControllerInput.hasControllerSource(event.source) &&
-            (event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
-        ) {
+        if (VrSession.enabled.value && isVrStreamMousePointerSource(event.source)) {
             if (!VrSession.menuOpen.value && VrSession.content.value == VrContent.GAME) {
                 NativeStreamInputRouter.dispatchVrGameMotion(event)
             }
@@ -637,7 +636,15 @@ class MainActivity : ComponentActivity() {
         // Swallow the whole gesture BEFORE the original stream touch router and before super;
         // with VR off everything below keeps its original behaviour, untouched.
         if (VrSession.enabled.value) {
-            handleVrTapRecenter(event)
+            when (vrTouchInputRoute(event.source)) {
+                VrTouchInputRoute.STREAM_MOUSE -> {
+                    if (!VrSession.menuOpen.value && VrSession.content.value == VrContent.GAME) {
+                        NativeStreamInputRouter.dispatchVrGameMotion(event)
+                    }
+                }
+                VrTouchInputRoute.RECENTER -> handleVrTapRecenter(event)
+                VrTouchInputRoute.IGNORE, VrTouchInputRoute.HOST -> Unit
+            }
             return true
         }
         try {
@@ -730,6 +737,7 @@ class MainActivity : ComponentActivity() {
         VrSession.requestCameraPermission = null
         VrSession.openStreamControls = null
         VrSession.sendGameKey = null
+        VrSession.sendKeyboardKey = null
         VrSession.onAxesCanceled = null
         VrSession.onInputOwnerChanged = null
         vrRepeatJob?.cancel()
@@ -1167,6 +1175,28 @@ class MainActivity : ComponentActivity() {
         private const val POINTER_CAPTURE_RETRY_INTERVAL_MS = 1_000L
         private const val MIN_PIP_ASPECT_RATIO = 1f / 2.39f
         private const val MAX_PIP_ASPECT_RATIO = 2.39f
+    }
+}
+
+internal enum class VrTouchInputRoute { HOST, RECENTER, STREAM_MOUSE, IGNORE }
+
+/** Distinguishes a pointer event from controller axes on composite pad devices. */
+internal fun isVrStreamMousePointerSource(source: Int): Boolean {
+    val mouse = (source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+        (source and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+    val touchpad = (source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+    // Pointer-capable controller devices (DualShock touchpads) use the same device id as the
+    // sticks. An explicit pointer source takes precedence over composite controller capabilities.
+    return mouse || touchpad
+}
+
+internal fun vrTouchInputRoute(source: Int, inVr: Boolean = true): VrTouchInputRoute {
+    if (!inVr) return VrTouchInputRoute.HOST
+    if (isVrStreamMousePointerSource(source)) return VrTouchInputRoute.STREAM_MOUSE
+    return if ((source and InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) {
+        VrTouchInputRoute.RECENTER
+    } else {
+        VrTouchInputRoute.IGNORE
     }
 }
 

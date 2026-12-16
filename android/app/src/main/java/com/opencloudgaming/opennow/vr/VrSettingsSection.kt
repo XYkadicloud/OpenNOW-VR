@@ -329,7 +329,8 @@ fun VrSettingsSection() {
             Text("恢复默认")
         }
         Text(
-            text = "双眼看到同一幅游戏画面。出现重影时，先扫描眼镜二维码，再从 1.00x 微调瞳距。" +
+            text = "此项调整左右眼看到的 VR 游戏窗口间距（改变双眼画面的相对水平位置），不是移动单眼画面里的内容。1.00x 保持 Cardboard 默认值。" +
+                "出现重影时，先扫描眼镜二维码，再从 1.00x 小幅微调，并以实际佩戴舒适、能融合为准。" +
                 "如果只有游戏画面倒置，请调整上下翻转或左右镜像。相机透视需要相机权限。",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 4.dp),

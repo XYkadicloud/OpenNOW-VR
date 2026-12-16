@@ -1,6 +1,7 @@
 package com.opencloudgaming.opennow.vr
 
 import android.view.KeyEvent
+import android.view.InputDevice
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ internal val LocalVrKeyboardInset = compositionLocalOf { 0.dp }
  * re-focus the only field in the window, so a zero IME inset is not a reliable dismissal event. */
 internal class VrEditorActions {
     var finish: ((submit: Boolean) -> Unit)? = null
+    var streamKeyboard by mutableStateOf(false)
 }
 internal val LocalVrEditorActions = staticCompositionLocalOf<VrEditorActions?> { null }
 
@@ -103,7 +105,10 @@ private class VrEditor(val connection: InputConnection, val action: Int) {
 
 @Composable
 private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier: Modifier) {
-    var layout by remember(target) { mutableStateOf(VrKeyboardLayout()) }
+    var layout by remember(target, actions.streamKeyboard) {
+        mutableStateOf(VrKeyboardLayout(stream = actions.streamKeyboard))
+    }
+    var latchedModifiers by remember(target) { mutableStateOf(emptySet<Int>()) }
     val focus = LocalFocusManager.current
     DisposableEffect(target, focus, actions) {
         lateinit var handle: (Int, Int, Int) -> Boolean
@@ -136,13 +141,48 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
             }
         }
         fun activate() {
+            layout.functionKey?.let { function ->
+                if (function.keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+                    function.keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+                    function.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT
+                ) {
+                    latchedModifiers = toggleVrKeyboardModifier(latchedModifiers, function.keyCode)
+                } else {
+                    val modifiers = latchedModifiers + listOfNotNull(function.modifier)
+                    sendFunctionKey(function, modifiers)
+                    latchedModifiers = latchedModifiers - KeyEvent.KEYCODE_SHIFT_LEFT
+                }
+                return
+            }
             when (val key = layout.selected) {
                 VrKeyboardLayout.CASE -> layout = layout.toggleCase()
-                VrKeyboardLayout.PAGE, VrKeyboardLayout.LETTERS -> layout = layout.togglePage()
+                VrKeyboardLayout.PAGE -> layout = layout.togglePage()
+                VrKeyboardLayout.LETTERS -> layout = if (layout.stream && layout.functions) {
+                    layout.copy(row = 1, column = 0, shift = false, symbols = false, functions = false)
+                } else {
+                    layout.togglePage()
+                }
+                VrKeyboardLayout.FUNCTIONS -> layout = layout.toggleFunctions()
                 VrKeyboardLayout.ERASE -> target.delete()
                 VrKeyboardLayout.SUBMIT -> finish(submit = true)
                 VrKeyboardLayout.SPACE -> target.connection.commitText(" ", 1)
-                else -> target.connection.commitText(key, 1)
+                else -> {
+                    if (KeyEvent.KEYCODE_CTRL_LEFT in latchedModifiers ||
+                        KeyEvent.KEYCODE_ALT_LEFT in latchedModifiers
+                    ) {
+                        val keyCode = key.singleOrNull()?.let(::streamCharacterKeyCode)
+                        if (keyCode != null) {
+                            sendFunctionKey(VrFunctionKey(key, keyCode), latchedModifiers)
+                        } else {
+                            target.connection.commitText(key, 1)
+                        }
+                    } else {
+                        target.connection.commitText(
+                            if (KeyEvent.KEYCODE_SHIFT_LEFT in latchedModifiers) key.uppercase() else key, 1,
+                        )
+                    }
+                    latchedModifiers = latchedModifiers - KeyEvent.KEYCODE_SHIFT_LEFT
+                }
             }
         }
         handle = { key, action, repeat ->
@@ -216,4 +256,23 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
             }
         }
     }
+}
+
+private fun sendFunctionKey(key: VrFunctionKey, modifiers: Set<Int> = emptySet()) {
+    val send = VrSession.sendKeyboardKey ?: return
+    val now = android.os.SystemClock.uptimeMillis()
+    val meta = vrKeyboardMetaState(modifiers)
+    val device = android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
+    fun event(action: Int) = KeyEvent(
+        now, android.os.SystemClock.uptimeMillis(), action, key.keyCode, 0, meta,
+        device, 0, 0, InputDevice.SOURCE_KEYBOARD,
+    )
+    send(event(KeyEvent.ACTION_DOWN))
+    send(event(KeyEvent.ACTION_UP))
+}
+
+private fun streamCharacterKeyCode(char: Char): Int? = when (char.lowercaseChar()) {
+    in 'a'..'z' -> KeyEvent.KEYCODE_A + char.lowercaseChar().code - 'a'.code
+    in '0'..'9' -> KeyEvent.KEYCODE_0 + char.code - '0'.code
+    else -> null
 }

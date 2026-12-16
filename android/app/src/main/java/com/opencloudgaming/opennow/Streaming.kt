@@ -1341,6 +1341,12 @@ class NativeStreamClient(
             }
             return false
         }
+        // Some controllers expose their touchpad pointer and joystick under one device id and
+        // report both source classes. On the VR direct path an explicit pointer source must reach
+        // mouse-button handling before controller-axis detection.
+        if (vrGame && event.hasExplicitPointerSource()) {
+            return dispatchMouseLikePointer(event)
+        }
         if (event.isGamepadMotionEvent()) {
             return dispatchJoystick(event, vrGame)
         }
@@ -5377,6 +5383,10 @@ class NativeStreamClient(
     }
 
     private fun MotionEvent.isFromSource(source: Int): Boolean = (this.source and source) == source
+    private fun MotionEvent.hasExplicitPointerSource(): Boolean =
+        isFromSource(InputDevice.SOURCE_MOUSE) ||
+            isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+            isFromSource(InputDevice.SOURCE_TOUCHPAD)
     private fun MotionEvent.isMouseLikePointer(): Boolean {
         val controllerSource = isFromSource(InputDevice.SOURCE_JOYSTICK) || isFromSource(InputDevice.SOURCE_GAMEPAD)
         return isFromSource(InputDevice.SOURCE_MOUSE) ||

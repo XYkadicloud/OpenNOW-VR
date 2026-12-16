@@ -14,6 +14,8 @@ internal class VrUiTexture(private val frames: VrFrames) {
     private var generation = -1L
     private var layout: VrWindowLayout? = null
     private var content: VrContent? = null
+    var compactStats: Boolean = false
+        private set
     private class Mesh(plane: VrPlane) {
         private fun buffer(values: FloatArray): FloatBuffer =
             ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder())
@@ -79,6 +81,7 @@ internal class VrUiTexture(private val frames: VrFrames) {
             meshes = VrWindowGeometry.build(frame.layout, frame.content).map { Mesh(VrSpatialMesh.build(it)) }
             layout = frame.layout
             content = frame.content
+            compactStats = frame.layout.compactStats
         }
     }
 

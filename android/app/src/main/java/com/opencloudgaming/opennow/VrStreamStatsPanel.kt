@@ -3,6 +3,7 @@ package com.opencloudgaming.opennow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,11 +18,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,25 +41,63 @@ import com.opencloudgaming.opennow.vr.vrStatsBounds
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_HEIGHT
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_RADIUS
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_WIDTH
+import com.opencloudgaming.opennow.vr.VrWindowGeometry.COMPACT_STATS_WIDTH
+import com.opencloudgaming.opennow.vr.VrWindowGeometry.COMPACT_STATS_HEIGHT
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private const val MISSING = "—"
 
 /** Read-only texture. Only the surrounding controls can acquire focus or change visibility. */
 @Composable
-internal fun VrStreamStatsPanel(stats: StreamRuntimeStats, targetFps: Int, modifier: Modifier = Modifier) {
+internal fun VrStreamStatsPanel(
+    stats: StreamRuntimeStats,
+    targetFps: Int,
+    modifier: Modifier = Modifier,
+    style: StreamStatsStyle = StreamStatsStyle.Detailed,
+) {
+    val compact = style == StreamStatsStyle.Compact
+    val context = LocalContext.current.applicationContext
+    var battery by remember(context) { mutableStateOf(AndroidBatteryStatus(null, false)) }
+    LaunchedEffect(context, compact) {
+        if (compact) while (true) {
+            battery = withContext(Dispatchers.IO) { AndroidRuntimeDiagnostics.batteryStatus(context) }
+            delay(8_000L)
+        }
+    }
     BoxWithConstraints(
-        modifier.widthIn(max = STATS_WIDTH.dp).aspectRatio(STATS_WIDTH.toFloat() / STATS_HEIGHT)
+        modifier.widthIn(max = (if (compact) COMPACT_STATS_WIDTH else STATS_WIDTH).dp)
+            .aspectRatio(if (compact) COMPACT_STATS_WIDTH.toFloat() / COMPACT_STATS_HEIGHT
+                else STATS_WIDTH.toFloat() / STATS_HEIGHT)
             .vrStatsBounds().testTag("vr-stream-stats"),
     ) {
         // The renderer sizes the physical panel. Scale the whole texture on short screens so
         // accessibility font scaling on the phone cannot push the bottom rows out of the crop.
         val width = constraints.maxWidth
         if (width < 2) return@BoxWithConstraints
-        CompositionLocalProvider(LocalDensity provides Density(width.toFloat() / STATS_WIDTH, 1f)) {
+        CompositionLocalProvider(LocalDensity provides Density(width.toFloat() /
+            (if (compact) COMPACT_STATS_WIDTH else STATS_WIDTH), 1f)) {
             val shape = RoundedCornerShape(STATS_RADIUS.dp)
             val gradient = Brush.verticalGradient(listOf(Color(0xFF163047), Color(0xFF0A1524)))
-            Column(
+            if (compact) {
+                Row(
+                    modifier = Modifier.fillMaxSize().background(gradient, RoundedCornerShape(18.dp))
+                        .border(1.dp, VrAccent.copy(alpha = .48f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) { CompactMetric("FPS", stats.fps?.let { "$it" } ?: MISSING) }
+                    Box(Modifier.weight(1f)) { CompactMetric("延迟", stats.pingMs?.let { "$it ms" } ?: MISSING) }
+                    Box(Modifier.weight(1f)) { CompactMetric("码率", stats.bitrateKbps?.let(::formatRuntimeBitrate) ?: MISSING) }
+                    Box(Modifier.weight(1f)) {
+                        CompactMetric("电量", battery.percent?.let { "$it%" } ?: MISSING,
+                            if (battery.charging) "充电中" else null)
+                    }
+                }
+            } else Column(
                 modifier = Modifier.fillMaxSize().background(gradient, shape)
                     .border(1.dp, VrAccent.copy(alpha = .40f), shape)
                     .padding(horizontal = 15.dp, vertical = 13.dp),
@@ -94,6 +139,18 @@ internal fun VrStreamStatsPanel(stats: StreamRuntimeStats, targetFps: Int, modif
                     StreamQuality.decode(it, targetFps, fps?.toDouble())
                 })
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactMetric(label: String, value: String, detail: String? = null) {
+    Column {
+        Text(label, color = SpaceMuted, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(value, color = VrAccent, style = OpenNowNumericStyle,
+                fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 24.sp, maxLines = 1)
+            detail?.let { Text(it, color = SpaceMuted, fontSize = 12.sp, maxLines = 1) }
         }
     }
 }

@@ -36,7 +36,15 @@ Key design decisions (these are intentional, not oversights):
 - VR is an **overlay inside the existing `MainActivity`**, not a new Activity, so the original controller → stream input path is preserved.
 - The headline adjustable setting is **stream window size** (`screenScale`), alongside distance, brightness, curvature, vertical offset, stereo/mono mode and gamepad tuning.
 
-> **Status:** the framework compiles and is verified by GitHub Actions; the video-texture bridge and the in-VR settings panel are still TODO. See [README-VR.md](README-VR.md) (Chinese) and the authoritative [implementation plan](docs/VR_IMPLEMENTATION_PLAN.md). Nothing here has been verified on a physical device.
+> **Status:** the Cardboard video bridge and in-VR settings are implemented. The current maintenance build includes fixes for streamed mouse clicks, controller Start/Options taps, the stream soft keyboard, stereo window spacing, and floating stream statistics. Local Android compilation and VR unit tests pass. Physical-headset behavior for this maintenance build still needs confirmation. See [README-VR.md](README-VR.md) for the current status and controls.
+
+### VR interface previews
+
+| Stream monitor | VR quick controls |
+| --- | --- |
+| ![Automated stereo layout preview with a separate rounded stream monitor](docs/screenshots/vr-stream-monitor-test-preview.png) | ![Automated preview of the VR quick-controls panel](docs/screenshots/vr-quick-controls-test-preview.png) |
+
+These are automated render previews using a synthetic red video texture and fixed test statistics. They show layout and styling only, not a real cloud game or a physical-headset capture.
 
 ## Two ways to browse
 

@@ -10,8 +10,8 @@ sealed class VrCommand {
 
     /** Swallowed by the VR layer, including while deciding whether a press is a shortcut. */
     object Consumed : VrCommand()
-    /** An unclaimed short press. Send one complete DOWN/UP pair to the game. */
-    object GameTap : VrCommand()
+    /** An unclaimed short press. Send one complete gamepad DOWN/UP pair using this key code. */
+    data class GameTap(val keyCode: Int) : VrCommand()
     /** A short START+SELECT chord has the same Guide meaning as SteamOverlayChordState. */
     object GameGuideTap : VrCommand()
     object OpenStreamControls : VrCommand()
@@ -309,7 +309,7 @@ class VrGamepadRouter {
                 return due ?: when {
                     !game -> VrCommand.PassThrough
                     fired || canceled -> VrCommand.Consumed
-                    else -> VrCommand.GameTap
+                    else -> VrCommand.GameTap(key)
                 }
             }
             if (action != VrKeys.ACTION_DOWN || fired) return waiting

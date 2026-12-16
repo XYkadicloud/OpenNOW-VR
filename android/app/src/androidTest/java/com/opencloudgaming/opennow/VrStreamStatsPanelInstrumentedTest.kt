@@ -26,6 +26,24 @@ import org.junit.Test
 class VrStreamStatsPanelInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun compactPanelShowsCoreMetricsAndBatteryWithoutTakingFocus() {
+        val frames = compose.runOnUiThread { VrFrames() }
+        compose.setContent {
+            CompositionLocalProvider(LocalVrFrames provides frames) {
+                VrStreamStatsPanel(
+                    stats = StreamRuntimeStats(fps = 90, pingMs = 23, bitrateKbps = 24_500),
+                    targetFps = 120,
+                    style = StreamStatsStyle.Compact,
+                )
+            }
+        }
+        compose.onNodeWithTag("vr-stream-stats").assertIsDisplayed()
+        for (label in listOf("FPS", "延迟", "码率", "电量")) compose.onNodeWithText(label).assertIsDisplayed()
+        for (value in listOf("90", "23 ms", "24.5 Mbps")) compose.onNodeWithText(value).assertIsDisplayed()
+        compose.onAllNodes(isFocusable() or hasClickAction()).assertCountEquals(0)
+        compose.runOnIdle { assertTrue(frames.statsVisible) }
+    }
+
     @Test fun displaysReceivedSamplesWithoutOwningFocusAndReleasesCropWhenHidden() {
         val frames = compose.runOnUiThread { VrFrames() }
         val visible = mutableStateOf(true)

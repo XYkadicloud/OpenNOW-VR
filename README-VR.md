@@ -18,6 +18,23 @@
 **没有**凝视、眼球追踪、注视计时、准星选中、眨眼确认，也**没有**任何用头部动作触发的选择。
 头部姿态只进视角矩阵。
 
+## 0.1 2026-12-17 反馈修复进度
+
+这次修改覆盖了串流鼠标点击、PS4 与 Xbox 兼容手柄的 Start / Options 短按、串流软键盘、左右眼窗口间距，以及游戏画面外的性能面板。
+
+| 项目 | 当前实现 |
+| --- | --- |
+| 鼠标点击 | 区分手机触屏回正和外接鼠标 / 手柄触控板点击，外接指针事件发送到串流鼠标通道 |
+| Start / Options | 短按按原手柄键码发送按下与释放，保持 50 ms 让远端游戏轮询到按键状态；断连或输入所有权变化时清理待释放事件 |
+| 串流软键盘 | 增加 F1–F12、Tab、Esc、方向键、Home / End、Insert / Delete、Page Up / Down、Ctrl / Alt / Shift 与常见组合键 |
+| 左右眼窗口间距 | IPD 调整项改变双眼最终画面的相反方向水平位移，设置文案明确为左右眼窗口间距 |
+| 性能面板 | 紧凑圆角条显示 FPS、延迟、码率和电量，详细圆角面板独立于游戏画面，并按 8 秒间隔读取电池状态 |
+| 快捷操作 | 保留手柄 B 键返回游戏，快捷控制面板提供摄像头透视开关 |
+
+本机已通过 Android Kotlin 编译、VR JVM 单测（17 个测试套件、224 项测试）与 Android instrumentation 测试源码编译。单测运行时跳过了本机缺少 Rust 交叉编译目标的 `buildNvst` 任务，完整 release 构建由 GitHub Actions 验证。当前没有在用户手机、手柄或 Cardboard 头显上安装或操作本构建，因此以上硬件交互仍需实机复测。
+
+README 中的两张 VR 图片来自自动化渲染预览，视频区为合成红色纹理，性能数字为测试数据。它们用于说明版式，不代表真实游戏画面或头显实测。
+
 ---
 
 ## 2. 当前状态（请按此理解，勿高估）
@@ -42,18 +59,16 @@
 | **重置中心点（头部追踪校准）** | **已实现**：把当前头朝向记为新的正前方；`VrHeadPose` 计算 `current * conj(center)` 相对旋转；VR 菜单动作项 + 手机设置页按钮均可触发 |
 | **可选 360° 全景背景 + 用户导入图片** | **已实现**（默认关闭）：低多边形球体环境贴图、内置星空兜底、系统文件选择器导入 2:1 全景图 |
 | **VR 期间强制横向 + 真全屏** | **已实现**：锁 `SENSOR_LANDSCAPE`；隐藏 status/nav/systemGestures/displayCutout；`FLAG_LAYOUT_NO_LIMITS` + `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`。**注意：window flags 只解决系统栏/刘海，消不掉截图里那种上下大黑边** —— 那来自 Cardboard 畸变 mesh 的 FOV 截断，由上面的 `screenFillMode` 解决 |
-| 真机 / 纸盒 / GFN 串流效果 | **2026-11-10 已完成完整真机复测**：VR 场景显示、串流中途切 VR、菜单 10 行滚动与关闭后焦点回游戏、系统返回键退出、相机权限、手柄长按组合键、串流 / 状态面板方向均确认可用（§2.2）；历史 `f77f482` 的 `VrModeHost` 竞态与 `7a9abfb` 的画面朝向 / 辅助线层级问题已在 §4 与 `HANDOFF.md §13` 重新实现并被复测覆盖。**当前待复测的只剩本轮两个视觉修复与 release 正式包经 R8 后的 JNI / 设置读取行为**。CI 只能证明「能编译 + 138 个 JVM 单测通过 + 出两个 APK + 正式包已签名非 debuggable」，GLSL 运行时编译与 R8 后的运行行为抓不到 |
+| 真机 / 纸盒 / GFN 串流效果 | **2026-11-10 的旧基线已完成实机复测**，但本轮鼠标、手柄短按、功能键软键盘、IPD 窗口间距与双样式统计面板尚未在设备上验证。本机 224 项 VR JVM 单测通过，Instrumentation 测试源码编译通过，完整 release 流程需等待本轮 GitHub Actions。GLSL 运行时与手柄 / 鼠标实际事件仍须实机检查 |
 | **上游源码基线** | **已合并官方 2.3.8**（`OpenCloudGaming/OpenNOW` 的 `android-native` @ `34727ff764`，`versionCode=193`）：81 个文件三方合并，VR 全部功能完整保留；合并后 CI run `42796583030` 两 job 全绿、`8 suites / 135 tests / 0 failures`，详见 §2.1、§5.1 与 `HANDOFF.md §24` |
 | **合并版真机复测** | **已完成（2026-11-10）**：串流中途切 VR、菜单滚动、焦点回游戏、返回键退出、相机权限、手柄长按组合键全部确认可用；另发现并已修复「串流默认上下颠倒」「透视拨正后仍拉伸」两个视觉缺陷，详见 **§2.2** |
 | **正式版构建类型** | **已切换（2026-11-10）**：v0.5.0 ~ v0.8.0 挂的都是 `assembleDebug` 调试包（`debuggable=true` / 无 R8）；按用户明确要求「要正式版本，而不是 debug 版本」，v0.9.0 起改挂 `:app:assembleRelease` **已签名、非 debuggable、R8 minify + shrinkResources** 的正式包，CI 用 `apksigner verify` + `aapt dump badging` 强校验，详见 **§2.3** |
-| **正式版发布** | **已发布 `v0.9.0` / Stable**（2026-11-10，Release ID `440293521`，`prerelease=false`，tag @ `aecf7e3`）：3 个资产 `OpenNOW-VR-v0.9.0-arm64-v8a-release.apk`（**唯一需安装的正式包**）、`OpenNOW-VR-modules-20261110-r9.zip`、`cardboard-sdk-v1.36.0.aar`；CI run `42806921756` 全绿。历史 `v0.7.0`（Stable）/ `v0.8.0`（Pre-release）保持原样不覆盖 |
+| **正式版发布** | 历史 `v0.9.0` 是 Stable。其后 `v0.10.0` 于 2026-12-15 作为 Pre-release 发布，含两个架构的签名 APK 与 r10 模块源码包。当前维护版仍待新 SHA 的 CI 结果；本节发布记录在本次 Release 完成后补充 |
 
-> 一句话：**框架、构建链、主界面回退、视频纹理、黑底渲染、手机端与 VR 内手柄设置面板、
-> 可导入的 360° 背景、瞳距调节、重置中心点、强制横向真全屏、串流中途切 VR、菜单滚动与焦点恢复均已完成并经真机确认；
-> 串流默认朝向与透视窗口比例已按 2026-11-10 真机反馈修复（§2.2），发布产物也已改成 release 正式构建（§2.3），
-> 剩下的是这两个修复 + R8 正式包的最新一轮真机画面复测**。
-> 接手的 Agent 请先读 [`docs/HANDOFF.md`](docs/HANDOFF.md)（项目位置 / 状态 / 待办 / 文档索引），
-> 技术事实基线见 [`docs/VR_IMPLEMENTATION_PLAN.md`](docs/VR_IMPLEMENTATION_PLAN.md)。
+> 当前状态：本轮鼠标、Start / Options、软键盘、IPD 窗口间距与性能面板改动已经本机编译和单测验证，尚待完整 CI 和用户头显实测。较早的 2026-11-10 设备验证只适用于当时的代码，不能代替本轮验收。
+> 接手的 Agent 请先读当前交接文档 [`docs/HANDOFF.md`](docs/HANDOFF.md)。`docs/HANDOFF-2026-12-14.md` 是旧快照，版本状态请以新交接记录为准；
+> 技术事实基线见 [`docs/VR_IMPLEMENTATION_PLAN.md`](docs/VR_IMPLEMENTATION_PLAN.md)，
+> **要把这套 VR 移植到其他 App 时读 [`docs/VR_PORTING_GUIDE.md`](docs/VR_PORTING_GUIDE.md)**（踩坑全集 → 功能地图 → 架构思路 → 分步移植清单）。
 
 ### 2.1 上游 2.3.8 源码合并（2026-11-10）
 

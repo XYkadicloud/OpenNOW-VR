@@ -1,6 +1,6 @@
 # OpenNOW-VR 交接文档（给接手的 Agent）
 
-> 生成时间：2026-11-06（GMT+8）
+> 更新：2026-12-17（Asia/Kuala_Lumpur）
 > **本文是唯一入口。先读完第 0、2、3 节，再动手。**
 > 编写原则：只记录已用磁盘文件 / GitHub API 核实的事实。凡未验证的一律标注「未验证」或「待真机」，
 > 不得把「计划做」「应该可以」写成「已完成」。本文所有路径、run ID、常量均可自行复核。
@@ -12,18 +12,18 @@
 1. **这是什么**：从 `XYkadicloud/OpenNOW-Android` fork 出来的独立公开仓库 `OpenNOW-VR`，
    在手机 Google Cardboard（纸盒 VR）里把**平面 2D 串流画面**放进黑色 VR 空间。不是 3D 游戏，
    不是立体视频。
-2. **现在到哪一步**：框架 + 主界面回退 + VR 黑底/2D 纹理渲染 + 低端机性能优化 + 全套 CI 守卫
-   已落盘；**每次改动都必须靠 GitHub Actions 验证，本机没有 Android 编译工具链**。
+2. **现在到哪一步**：本机主分支工作树正在修复鼠标点击映射、Start / Options 短按、串流软键盘、
+   左右眼窗口间距和悬浮性能面板。Android Kotlin 编译与 VR 范围 JVM 测试已在本机通过，
+   Android instrumentation 源码也已编译。发布构建仍需 GitHub Actions 验证。
 3. **最重要的一条经验**：**CI 全绿 ≠ 真机能用**。曾经出现 AAR 缺 `libcardboard_sdk_jni.so`，
    CI 全绿但用户点「进入 VR」直接闪退（已修）；更隐蔽的一次是 `VrModeHost` 的 Compose
    `DisposableEffect` 竞态把刚创建的 VR view 误销毁，真机「进 VR 啥也没有」（§12，已修）。
    结论：**渲染/生命周期问题只能靠真机 logcat 定案，别靠猜**。
 4. **绝对不能做**：3D/SBS/左右眼不同内容、gaze/眼球/凝视/dwell/头部动作确认、
-   把电视版 UI 放回主界面、把 2.3.8 只改个版本号冒充适配、在本机编译、
+   把电视版 UI 放回主界面、把 2.3.8 只改个版本号冒充适配、
    **把 `DisposableEffect` 清理逻辑改回读共享 `viewRef` 的写法**（§12.3）。
-5. **接手后最优先的三件事**：① 查最新 CI run 是否全绿、读 §12 结案记录；
-   ② 请用户按 §12.6 在真机复测 VR 画面 / 景深 / 软键盘 / BACK 无缝退出；
-   ③ 按第 4 节补 P3 与处理 P2 阻塞项。
+5. **本轮后续**：确认新提交的 GitHub Actions 全绿并发布正式包；然后让用户实机复测鼠标、手柄、
+   软键盘、IPD、两种统计面板和 R8 release 包。不要把旧构建的设备验证记作本轮验收。
 
 ---
 
@@ -58,9 +58,9 @@ https://github.com/XYkadicloud/OpenNOW-VR
   **`opennow-vr-release-arm64-v8a`**（正式版唯一发布产物，外层 zip 内是
   `app-arm64-v8a-release.apk`）、`opennow-vr-debug-arm64-v8a`（诊断备用，
   外层 zip 内是 `app-arm64-v8a-debug.apk`）。历史 run 只有后者。
-- **当前正式版**：`v0.9.0` / Stable / Release ID `440293521` / tag @ `aecf7e3` /
-  CI run `42806921756`。唯一需安装的资产是
-  `OpenNOW-VR-v0.9.0-arm64-v8a-release.apk`（34109338 B），**不是 debug 包**。
+- **发布状态快照**：`v0.9.0` 是 Stable，`v0.10.0` 是 2026-12-15 发布的 Pre-release。
+  当前维护改动尚未包含在这两个 Release 中。当前本机 `main` 基线为 `d5df5d2`，
+  工作树另有未提交修改。当前维护版本为 `2.6.7` / `versionCode=223`。
 
 **上游项目链接（2026-11-06 用 GitHub API 逐一核实可访问）**：
 
@@ -262,13 +262,16 @@ VR 内只需要界面时用轻量 Canvas 2D 面板。若后续仍要做完整 UI
 | 文档 | 解决什么问题 | 何时读 |
 | --- | --- | --- |
 | **`docs/HANDOFF.md`（本文）** | 项目位置、状态、待办、防幻觉总入口 | **第一个读** |
+| `docs/HANDOFF-2026-12-14.md` | 2026-12-14 的历史状态快照，地址 / 目录 / 工具链说明可能仍有参考价值，发布状态以本文最新章节为准 | 查阅旧交接快照时 |
+| **`docs/USER-REQUIREMENTS-AND-CI.md`** | **用户全部要求原话 / 协作约定 / 本机为何不能编译 / 云端 CI 结构与触发 / 四道守卫 / 产物下载 / Release 发布 / 模块导出** | 想知道「用户要什么」「怎么出包」时 |
 | `docs/VR_IMPLEMENTATION_PLAN.md` | 最详细的事实基线、API 摘录、架构、分阶段步骤、CI 排错、事故复盘 | 动手改代码前必读第 0/1/2/3/6/9/12 节 |
 | `README-VR.md` | 中文使用说明、手柄键位、可调项、CI 记录、已知限制 | 回答用户「现在能做什么」时 |
+| **`docs/VR_PORTING_GUIDE.md`** | **踩坑全集（P-A1~P-H15）→ 功能地图（F01~F23）→ 架构思路 → 设置/菜单/按键全表 → 分阶段移植清单 → 验证清单** | **把这套 VR 移植到其他 App / 交给另一个 Agent 会话时第一个读** |
 | `README.md` | 原项目 README + fork 说明 | 了解上游功能 |
 | `docs/ui-reference/ConsoleHomeScreen.kt.txt` | 电视版 UI 源码，**仅作 VR 视觉参考** | 只在设计 VR 界面时 |
 | `docs/upstream-workflows/` | 上游 4 条发布/扫描流水线，**已从 `.github/workflows/` 移出以免误触发** | 排查 CI 触发异常时 |
 | `.github/workflows/vr-build.yml` | 唯一真实构建流程与全部守卫 | 改 CI / 查失败时 |
-| `android/app/src/test/java/.../vr/*Test.kt` | 6 个纯 JVM 测试文件、64 个 `@Test` | 改纯逻辑层后 |
+| `android/app/src/test/java/.../vr/*Test.kt` | 8 个纯 JVM 测试文件、138 个 `@Test`（CI `42806921756`：8 suites / 138 tests / 0 failures） | 改纯逻辑层后 |
 | `third_party/cardboard/` | vendor 的 Cardboard SDK 源码（含本 fork 的 CMake 修复） | 查 SDK 真实 API 时，**以源码为准，不要凭记忆** |
 
 ---
@@ -2351,3 +2354,32 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 - **全部可调**：31 个设置项与 5 页 34 行菜单一个没删；
 - **真机边界**：CI 新增的守卫能证明「已签名 / 非 debuggable / 带 JNI 库」，
   但 R8 后的实际运行行为（尤其 JNI 调用与设置读取）仍需用户覆盖安装后复测。
+
+## 27. 2026-12-17 鼠标、手柄、软键盘与统计面板修复
+
+### 27.1 本轮修复
+
+- VR 中只让手机触屏点击触发视角回正。外接鼠标和 PS4 触控板指针优先进入串流鼠标路由，点击事件发送到游戏。
+- Start / Options 短按改为保留控制器按键码的延时释放，按下至少保持 50 ms。设备断连、输入焦点变化和退出 VR 时会清理待释放按键。
+- 串流软键盘增加 F1–F12、Tab、Esc、方向键、Home / End、Insert / Delete、Page Up / Down、Ctrl / Alt / Shift 与常见组合键。功能键页可分别回到字母页或符号页。
+- IPD 设置项文案指向左右眼窗口间距，渲染器在左右眼最终画面上应用相反方向的水平位移。
+- 游戏以外增加圆角性能面板。紧凑样式显示 FPS、延迟、码率、电量，详细样式单独显示串流数据，电池状态按 8 秒读取一次。
+- VR 快捷面板提供摄像头透视开关，继续游戏仍由 B 键返回。
+
+### 27.2 本机验证
+
+以下验证已在 Windows 本机实际执行，使用 Android SDK 和 JDK 17：
+
+| 检查 | 结果 |
+| --- | --- |
+| `:app:testDebugUnitTest` 的 VR 包（含指针路由回归测试） | 17 个测试套件、224 项测试、0 失败 |
+| `:app:compileDebugAndroidTestKotlin` | 通过 |
+| `git diff --check` | 通过 |
+| `:app:buildNvst` | 本机 Rust Android 交叉编译目标未配置，局部验证中跳过，须由 CI 完成完整构建 |
+| PS4 / Xbox 控制器、鼠标、Cardboard 头显和真实云游戏 | 本轮未在用户设备上操作，须实机复测 |
+
+自动化截图位于 `docs/screenshots/`，使用合成红色视频纹理和固定测试统计值。只展示 UI 布局，不能作为真实串流或头显实测凭证。
+
+### 27.3 发布状态
+
+发布前需要把工作树改动提交到 `main`，等待当前提交的 GitHub Actions 完整构建、测试、签名与 native 库守卫通过，再发布正式版并附上更新的模块源码包。`v0.10.0` 的 APK 和 r10 模块包不包含本轮改动。本节的提交 SHA、CI run、APK 与 Release 链接在发布后更新。

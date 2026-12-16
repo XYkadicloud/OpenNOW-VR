@@ -157,6 +157,8 @@ internal data class AndroidRuntimeDiagnosticsSnapshot(
     }
 }
 
+internal data class AndroidBatteryStatus(val percent: Int?, val charging: Boolean)
+
 @Serializable
 enum class AndroidNetworkKind(val label: String, val logValue: String) {
     Wifi("WiFi", "wifi"),
@@ -196,6 +198,10 @@ enum class AndroidThermalStatus(val logValue: String) {
 
 internal object AndroidRuntimeDiagnostics {
     fun batteryPercent(context: Context): Int? = readBattery(context.applicationContext).percent
+
+    fun batteryStatus(context: Context): AndroidBatteryStatus = readBattery(context.applicationContext).let {
+        AndroidBatteryStatus(it.percent, it.charging)
+    }
 
     fun snapshot(context: Context): AndroidRuntimeDiagnosticsSnapshot {
         val appContext = context.applicationContext

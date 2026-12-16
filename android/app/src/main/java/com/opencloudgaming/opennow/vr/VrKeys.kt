@@ -85,6 +85,8 @@ object VrKeys {
      */
     val MENU_LONG_PRESS_COMBO = intArrayOf(BUTTON_START, BUTTON_SELECT)
     const val MENU_LONG_PRESS_MS = 500L
+    /** Keep a deferred controller tap visible for at least one 30 Hz input poll. */
+    const val GAME_TAP_MS = 50L
 
     /** Single press closes the panel while it is open. */
     val MENU_CLOSE_KEYS = intArrayOf(BUTTON_SELECT, BUTTON_START, BUTTON_MODE)

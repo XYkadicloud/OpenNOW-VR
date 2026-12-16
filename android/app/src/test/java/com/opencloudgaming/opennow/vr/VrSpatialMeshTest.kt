@@ -173,4 +173,30 @@ class VrSpatialMeshTest {
         assertTrue(smaller < original * .75f)
         assertTrue(size(.6f, 4.4f) < smaller * .55f)
     }
+
+    @Test fun compactMonitorStaysAboveAndScalesWithTheCinema() {
+        fun measure(scale: Float, distance: Float, offset: Float): FloatArray {
+            val plane = VrWindowGeometry.build(
+                window.copy(stats = VrCrop(0, 0, 672, 112), compactStats = true), VrContent.GAME,
+            ).single()
+            assertEquals(18f / VrWindowGeometry.COMPACT_STATS_HEIGHT,
+                plane.cornerHeight, 1e-6f)
+            val screen = VrScreenGeometry.build(scale, distance, offset, .2f, 16f / 9f)
+            val model = VrMatrix4.identity()
+            VrWindowGeometry.placeCompactStats(model, 0f, distance, offset, VrScreenGeometry.halfHeight(scale))
+            assertEquals(distance - .025f, -model[14], 1e-5f)
+            assertEquals(offset + VrScreenGeometry.halfHeight(scale) + model[5] * .62f,
+                model[13], 1e-5f)
+            val gameTop = (screen.positions.indices step 3).maxOf { screen.positions[it + 1] }
+            val panelBottom = model[13] - model[5] / 2
+            assertTrue("compact panel intersects the game", panelBottom > gameTop)
+            return model
+        }
+        val base = measure(1f, 2.2f, 0f)
+        val smaller = measure(.6f, 2.2f, 0f)
+        val farther = measure(1f, 4.4f, 0f)
+        assertTrue(smaller[5] < base[5])
+        assertEquals(base[5], farther[5], 1e-6f)
+        assertEquals(.4f, measure(1f, 2.2f, .4f)[13] - base[13], 1e-5f)
+    }
 }

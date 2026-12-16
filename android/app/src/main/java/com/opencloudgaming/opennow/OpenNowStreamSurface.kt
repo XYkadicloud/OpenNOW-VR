@@ -1050,7 +1050,11 @@ internal fun StreamScreen(
                 VrStreamStatsPanel(
                     stats = streamStats,
                     targetFps = launchStreamSettings.fps,
-                    modifier = Modifier.align(Alignment.CenterEnd).zIndex(2f),
+                    style = state.settings.streamStatsStyle,
+                    modifier = Modifier.align(
+                        if (state.settings.streamStatsStyle == StreamStatsStyle.Compact) Alignment.TopCenter
+                        else Alignment.CenterEnd,
+                    ).zIndex(2f),
                 )
             } else if (statsVisible && !inVr) {
                 StreamStatsPill(

@@ -2728,8 +2728,16 @@ private fun LazyListScope.statusBarPageItems(
     }
     if (inVr) {
         item {
-            Text("返回游戏后，右侧独立显示分辨率、延迟与解码信息。关闭后恢复原画面大小。",
+            Text("紧凑模式把帧率、延迟、码率和设备电量浮在幕布上沿。详细模式显示右侧独立信息窗。两种模式都不缩小游戏画面。",
                 color = TextMuted, modifier = Modifier.padding(8.dp))
+        }
+        item {
+            ControlActionRow(
+                label = "VR 性能面板样式",
+                actionLabel = if (settings.streamStatsStyle == StreamStatsStyle.Compact) "幕布上沿悬浮条"
+                    else "右侧详细面板",
+                onClick = { onButtonTone(); onStatsStyleCycle() },
+            )
         }
         return
     }

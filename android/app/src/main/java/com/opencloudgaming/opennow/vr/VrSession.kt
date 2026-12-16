@@ -130,10 +130,12 @@ object VrSession {
     internal var onAxesCanceled: ((Int) -> Unit)? = null
     internal var openStreamControls: (() -> Boolean)? = null
     internal var sendGameKey: ((KeyEvent) -> Boolean)? = null
+    internal var sendKeyboardKey: ((KeyEvent) -> Boolean)? = null
     internal var keyboardKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
     internal var layoutKey: ((keyCode: Int, action: Int, repeat: Int) -> Boolean)? = null
 
     private val buttons = VrButtonOwnership()
+    private val gameReleases = mutableMapOf<Int, Runnable>()
     internal val drainingButtons get() = buttons.isDraining
     private val axesByPad = mutableMapOf<Int, VrNavigationAxes>()
     internal fun navigationAxes(deviceId: Int): VrNavigationAxes? = axesByPad[deviceId]
@@ -161,6 +163,7 @@ object VrSession {
 
     /** Even in 2D we track the entry chord. The OS may deliver its UP to a different window. */
     internal fun resetLocalInput() {
+        releaseGameTaps()
         buttons.changeOwner()
         axesByPad.values.forEach { it.changeOwner(router.deadZone) }
         router.reset()
@@ -175,6 +178,7 @@ object VrSession {
         syncRouter()
         detachPads()
         stopWatchingPads = pads.watch(context) { deviceId ->
+            releaseGameTap(deviceId)
             buttons.disconnect(deviceId)
             cancelAxes(deviceId)
             router.onDisconnect(deviceId)
@@ -183,6 +187,7 @@ object VrSession {
     }
 
     internal fun detachPads() {
+        releaseGameTaps()
         stopWatchingPads?.invoke()
         stopWatchingPads = null
     }
@@ -388,20 +393,45 @@ object VrSession {
         }
     }
 
+    private fun releaseGameTap(deviceId: Int) {
+        val release = gameReleases.remove(deviceId) ?: return
+        mainHandler.removeCallbacks(release)
+        release.run()
+    }
+
+    private fun releaseGameTaps() {
+        if (gameReleases.isNotEmpty()) gameReleases.keys.toList().forEach(::releaseGameTap)
+    }
+
+    private fun sendGameTap(deviceId: Int, keyCode: Int) {
+        val send = sendGameKey ?: return
+        // Never overlap sequential START and SELECT taps on a pad: the stream treats that
+        // snapshot as Guide. Keep the original pad slot and the normalized controller code.
+        releaseGameTap(deviceId)
+        val downTime = SystemClock.uptimeMillis()
+        fun edge(action: Int) = KeyEvent(
+            downTime, SystemClock.uptimeMillis(), action, keyCode,
+            0, 0, deviceId, 0, 0, VrKeys.SOURCE_GAMEPAD,
+        )
+        val release = Runnable {
+            gameReleases.remove(deviceId)
+            send(edge(KeyEvent.ACTION_UP))
+        }
+        // Simultaneous DOWN/UP snapshots can both arrive between two remote game polls.
+        // Even a failed send must clear any locally recorded button state.
+        if (send(edge(KeyEvent.ACTION_DOWN))) {
+            gameReleases[deviceId] = release
+            if (mainHandler.postDelayed(release, VrKeys.GAME_TAP_MS)) return
+        }
+        release.run()
+    }
+
     private fun handle(command: VrCommand, event: KeyEvent? = null): Boolean = when (command) {
         VrCommand.PassThrough -> false
         VrCommand.Consumed -> true
-        VrCommand.GameTap, VrCommand.GameGuideTap -> {
-            if (event != null) sendGameKey?.let { send ->
-                // Use the controller's original source and device slot. A Guide tap avoids
-                // ever emitting an isolated START before the second key of the chord.
-                val up = if (command == VrCommand.GameGuideTap) KeyEvent(
-                    event.downTime, event.eventTime, KeyEvent.ACTION_UP, VrKeys.BUTTON_MODE,
-                    0, event.metaState, event.deviceId, 0, event.flags, event.source,
-                ) else event
-                send(KeyEvent.changeAction(up, KeyEvent.ACTION_DOWN))
-                send(up)
-            }
+        is VrCommand.GameTap, VrCommand.GameGuideTap -> {
+            val key = if (command is VrCommand.GameTap) command.keyCode else VrKeys.BUTTON_MODE
+            if (event != null) sendGameTap(event.deviceId, key)
             true
         }
         VrCommand.OpenStreamControls -> {

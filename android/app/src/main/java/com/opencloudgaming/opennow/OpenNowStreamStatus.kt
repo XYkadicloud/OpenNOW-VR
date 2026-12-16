@@ -158,7 +158,13 @@ internal fun StreamKeyboardBar(
         DisposableEffect(actions) {
             val handler: (Boolean) -> Unit = { finish(it) }
             actions.finish = handler
-            onDispose { if (actions.finish === handler) actions.finish = null }
+            actions.streamKeyboard = true
+            onDispose {
+                if (actions.finish === handler) {
+                    actions.finish = null
+                    actions.streamKeyboard = false
+                }
+            }
         }
     }
     LaunchedEffect(inVr) {

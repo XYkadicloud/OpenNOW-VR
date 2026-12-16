@@ -47,6 +47,20 @@ class VrWindowGeometryTest {
     }
 
     @Test
+    fun compactAndDetailedStatsUseTheirOwnRoundedPanelGeometry() {
+        val bounds = VrCrop(0, 0, 1920, 200)
+        val detailedLayout = VrWindowLayout(1920, 1080, stats = bounds)
+        val compactLayout = detailedLayout.copy(compactStats = true)
+        val detailed = VrWindowGeometry.build(detailedLayout, VrContent.GAME).single()
+        val compact = VrWindowGeometry.build(compactLayout, VrContent.GAME).single()
+
+        assertEquals(0.7875f * 200f / 1920f, detailed.positions[7] - detailed.positions[1], 1e-5f)
+        assertEquals(0.625f, compact.positions[7] - compact.positions[1], 1e-5f)
+        assertEquals(20f / 320f, detailed.cornerHeight, 1e-6f)
+        assertEquals(18f / 112f, compact.cornerHeight, 1e-6f)
+    }
+
+    @Test
     fun dockAndKeyboardStayBelowTheWindowAcrossDisplayShapes() {
         val sizes = listOf(1024 to 768, 1920 to 1080, 2520 to 1080, 3840 to 1080, 1080 to 1920, 2341 to 1081)
         for ((w, h) in sizes) {

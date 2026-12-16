@@ -122,7 +122,7 @@ object VrSettingSpecs {
         ),
         VrSettingSpec(
             id = "ipdScale",
-            label = "瞳距 / IPD 缩放",
+            label = "VR 左右眼窗口间距 / IPD",
             min = VrRanges.IPD_SCALE_MIN,
             max = VrRanges.IPD_SCALE_MAX,
             step = VrRanges.IPD_SCALE_STEP,

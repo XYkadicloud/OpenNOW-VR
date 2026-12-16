@@ -1,4 +1,14 @@
 {
+  "223": {
+    "version": "2.6.7",
+    "notes": [
+      "Fix streamed mouse click routing in VR",
+      "Fix short Start and Options presses on controllers",
+      "Add function keys and modifier shortcuts to the VR stream keyboard",
+      "Add rounded compact and detailed VR stream monitors with battery status",
+      "Clarify and adjust stereo window spacing"
+    ]
+  },
   "222": {
     "version": "2.6.6",
     "notes": [

@@ -31,6 +31,7 @@ internal data class VrWindowLayout(
     val stats: VrCrop? = null,
     val library: VrCrop? = null,
     val monocular: Boolean = false,
+    val compactStats: Boolean = false,
 )
 
 internal data class VrPlane(
@@ -48,6 +49,9 @@ internal object VrWindowGeometry {
     const val STATS_WIDTH = 252
     const val STATS_HEIGHT = 320
     const val STATS_RADIUS = 20
+    const val COMPACT_STATS_WIDTH = 672
+    const val COMPACT_STATS_HEIGHT = 112
+    private const val COMPACT_STATS_ASPECT = COMPACT_STATS_WIDTH.toFloat() / COMPACT_STATS_HEIGHT
     private const val STATS_ASPECT = STATS_WIDTH.toFloat() / STATS_HEIGHT
 
     fun build(layout: VrWindowLayout, content: VrContent): List<VrPlane> {
@@ -56,9 +60,11 @@ internal object VrWindowGeometry {
         if (content == VrContent.GAME) {
             val stats = layout.stats?.inside(full) ?: return emptyList()
             // Local coordinates. The renderer positions only this mesh when the game changes.
-            val h = minOf(1f, STATS_ASPECT * stats.height / stats.width)
+            val h = if (layout.compactStats) minOf(1f, COMPACT_STATS_ASPECT * stats.height / stats.width)
+                else minOf(1f, STATS_ASPECT * stats.height / stats.width)
             return listOf(plane(full, stats, 1f, 0f, h, 0f)
-                .copy(cornerHeight = STATS_RADIUS.toFloat() / STATS_HEIGHT))
+                .copy(cornerHeight = if (layout.compactStats) 18f / COMPACT_STATS_HEIGHT else
+                    STATS_RADIUS.toFloat() / STATS_HEIGHT))
         }
         val keyboard = layout.keyboard?.inside(full)
         val dialog = layout.dialog?.inside(full)
@@ -147,6 +153,18 @@ internal object VrWindowGeometry {
         out[8] = -s * range
         out[10] = c * range
         out[13] = centerY
+    }
+
+    /** Place the compact monitor above the cinema, following its scale, distance and offset. */
+    fun placeCompactStats(out: FloatArray, centerX: Float, depth: Float, centerY: Float, halfHeight: Float) {
+        val panelHeight = (halfHeight * .28f).coerceAtLeast(.04f)
+        VrMatrix4.identityInto(out)
+        out[0] = panelHeight
+        out[5] = panelHeight
+        out[10] = 1f
+        out[12] = centerX
+        out[13] = centerY + halfHeight + panelHeight * .62f
+        out[14] = -depth + .025f
     }
 
     /** Center the crop within this eye, including the odd pixel on odd-width displays. */
