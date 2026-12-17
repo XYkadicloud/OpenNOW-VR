@@ -58,9 +58,9 @@ https://github.com/XYkadicloud/OpenNOW-VR
   **`opennow-vr-release-arm64-v8a`**（正式版唯一发布产物，外层 zip 内是
   `app-arm64-v8a-release.apk`）、`opennow-vr-debug-arm64-v8a`（诊断备用，
   外层 zip 内是 `app-arm64-v8a-debug.apk`）。历史 run 只有后者。
-- **发布状态快照**：`v0.9.0` 是 Stable，`v0.10.0` 是 2026-12-15 发布的 Pre-release。
-  当前维护改动尚未包含在这两个 Release 中。当前本机 `main` 基线为 `d5df5d2`，
-  工作树另有未提交修改。当前维护版本为 `2.6.7` / `versionCode=223`。
+- **发布状态快照**：`v0.11.0` 于 2026-12-17 发布为 Stable，Release ID `485821334`，
+  tag 指向 `99f283c`。当前 `main` 还包含后续仅文档提交。`v0.10.0` 预发布保持不变。
+  Android 应用版本为 `2.6.7` / `versionCode=223`。
 
 **上游项目链接（2026-11-06 用 GitHub API 逐一核实可访问）**：
 
@@ -2102,7 +2102,9 @@ CI 的 Gradle 下载加固与预热步骤。
 | --- | --- | --- |
 | **`v0.7.0`** | **正式版 / Stable** | Release ID `438940588`，`prerelease=false`，3 个资源 `state=uploaded`；用户真机复测通过。**保持不动，不被合并版覆盖** |
 | **`v0.8.0`** | **Pre-release** | Release ID `440214109`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.8.0>；tag 在 `fd743ea`。3 个资源：`app-arm64-v8a-debug.apk` **62078136 B**、`sdk-debug.aar` **388092 B**、`OpenNOW-VR-modules-20261110-r8.zip` **474907 B**（54 entries） |
-| **`v0.9.0`** | **正式版 / Stable（当前）** | Release ID `440293521`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.9.0>；tag @ `aecf7e3`，`prerelease=false`。3 个资源：`OpenNOW-VR-v0.9.0-arm64-v8a-release.apk` **34109338 B**（`:app:assembleRelease` 已签名 / 非 debuggable / R8）、`cardboard-sdk-v1.36.0.aar` **388092 B**、`OpenNOW-VR-modules-20261110-r9.zip`（56 entries）。**首个挂正式构建而非 debug 包的 Release**，CI run `42806921756` 全绿，详见 **§25.7 / §26.8** |
+| **`v0.9.0`** | **正式版 / Stable（历史）** | Release ID `440293521`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.9.0>；tag @ `aecf7e3`，`prerelease=false`。历史构建与资产见 **§25.7 / §26.8** |
+| **`v0.10.0`** | **Pre-release（历史）** | 2026-12-15 发布，保留原有两个架构的 APK 和 r10 模块包，不覆盖 |
+| **`v0.11.0`** | **正式版 / Stable（当前）** | Release ID `485821334`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0>；`prerelease=false`，tag 指向代码提交 `99f283c0d182abf8845ebed94d3300f79e5a1da5`。包含 ARM64 手机 APK、PC Android 模拟器用 x86_64 APK 和 r11 模块包，构建与资产详情见 **§27.4** |
 
 - `upstream-2.3.8` 分支在 CI 绿灯后 **fast-forward 合入 `main`**（`0e387d0..fd743ea`），
   tag `v0.8.0` 打在 `fd743ea`；之后若有纯文档提交，`main` 只领先 docs-only commit，代码相同。
@@ -2382,4 +2384,16 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 
 ### 27.3 发布状态
 
-发布前需要把工作树改动提交到 `main`，等待当前提交的 GitHub Actions 完整构建、测试、签名与 native 库守卫通过，再发布正式版并附上更新的模块源码包。`v0.10.0` 的 APK 和 r10 模块包不包含本轮改动。本节的提交 SHA、CI run、APK 与 Release 链接在发布后更新。
+`v0.11.0` 已发布为 Stable。当前 release 构建及资产已完成核验，详细记录见 §27.4。
+
+### 27.4 v0.11.0 正式发布与交付核验
+
+- 发布前已将代码提交 `99f283c0d182abf8845ebed94d3300f79e5a1da5` 合并到 `main`。
+- GitHub Actions run `49931711292` 最终结论为 `success`。ARM64 和 x86_64 的 Cardboard AAR 与 App 构建任务全部成功。ARM64 首次因 Maven Central 返回 HTTP 429 未能解析依赖，重跑失败任务后成功，无代码改动。
+- ARM64 与 x86_64 各运行 224 项 VR JVM 测试，失败、错误和跳过均为 0。Android instrumentation 测试代码编译通过。
+- 两份 APK 的 `apksigner verify` 均通过，签名证书 SHA-256 为 `0bcbbebde80cf7b95e3b6dd904edc52fb2cfd72e6eb2bf69b682e082f354f751`。`aapt dump badging` 显示 `versionName=2.6.7`、`versionCode=223`、`install-location=preferExternal`，且没有 `application-debuggable` 标记。
+- 两种架构的 APK 均包含 Cardboard JNI、`GfxPluginCardboard`、`opennow_native`、`opennow_nvst` 和 WebRTC native 库。
+- r11 模块包对应同一代码提交，含 91 个 ZIP 条目。MANIFEST 中 90 个内容文件的字节数与 SHA-256 均已逐项核对。未包含 APK、keystore 或 `docs.rar`。
+- Stable Release ID `485821334`，下载页 <https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0>。资产包括 ARM64 APK、PC Android 模拟器用 x86_64 APK 和 r11 模块包。没有上传 debug APK。
+- 控制器、鼠标、Cardboard 头显和真实云游戏串流没有在用户实体设备上操作，本轮硬件行为仍需实机复测。README 图片仍是合成内容的自动化预览。
+- APK 优先安装到外部存储。SD 卡被卸载（包括 USB 大容量存储模式）或物理拔出时，Android 可能终止 App 并使其暂时不可用。

@@ -59,13 +59,14 @@ README 中的两张 VR 图片来自自动化渲染预览，视频区为合成红
 | **重置中心点（头部追踪校准）** | **已实现**：把当前头朝向记为新的正前方；`VrHeadPose` 计算 `current * conj(center)` 相对旋转；VR 菜单动作项 + 手机设置页按钮均可触发 |
 | **可选 360° 全景背景 + 用户导入图片** | **已实现**（默认关闭）：低多边形球体环境贴图、内置星空兜底、系统文件选择器导入 2:1 全景图 |
 | **VR 期间强制横向 + 真全屏** | **已实现**：锁 `SENSOR_LANDSCAPE`；隐藏 status/nav/systemGestures/displayCutout；`FLAG_LAYOUT_NO_LIMITS` + `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`。**注意：window flags 只解决系统栏/刘海，消不掉截图里那种上下大黑边** —— 那来自 Cardboard 畸变 mesh 的 FOV 截断，由上面的 `screenFillMode` 解决 |
-| 真机 / 纸盒 / GFN 串流效果 | **2026-11-10 的旧基线已完成实机复测**，但本轮鼠标、手柄短按、功能键软键盘、IPD 窗口间距与双样式统计面板尚未在设备上验证。本机 224 项 VR JVM 单测通过，Instrumentation 测试源码编译通过，完整 release 流程需等待本轮 GitHub Actions。GLSL 运行时与手柄 / 鼠标实际事件仍须实机检查 |
+| 真机 / 纸盒 / GFN 串流效果 | **2026-11-10 的旧基线已完成实机复测**。本轮改动在 ARM64 与 x86_64 CI 上各通过 224 项 VR JVM 测试，并完成 release APK 签名、非 debuggable 和 native 库检查。PS4 / Xbox 手柄、鼠标、软键盘、IPD 窗口间距和统计面板尚未在用户实体设备上复测，GLSL 运行时及实际串流输入仍需实机检查 |
 | **上游源码基线** | **已合并官方 2.3.8**（`OpenCloudGaming/OpenNOW` 的 `android-native` @ `34727ff764`，`versionCode=193`）：81 个文件三方合并，VR 全部功能完整保留；合并后 CI run `42796583030` 两 job 全绿、`8 suites / 135 tests / 0 failures`，详见 §2.1、§5.1 与 `HANDOFF.md §24` |
 | **合并版真机复测** | **已完成（2026-11-10）**：串流中途切 VR、菜单滚动、焦点回游戏、返回键退出、相机权限、手柄长按组合键全部确认可用；另发现并已修复「串流默认上下颠倒」「透视拨正后仍拉伸」两个视觉缺陷，详见 **§2.2** |
 | **正式版构建类型** | **已切换（2026-11-10）**：v0.5.0 ~ v0.8.0 挂的都是 `assembleDebug` 调试包（`debuggable=true` / 无 R8）；按用户明确要求「要正式版本，而不是 debug 版本」，v0.9.0 起改挂 `:app:assembleRelease` **已签名、非 debuggable、R8 minify + shrinkResources** 的正式包，CI 用 `apksigner verify` + `aapt dump badging` 强校验，详见 **§2.3** |
-| **正式版发布** | 历史 `v0.9.0` 是 Stable。其后 `v0.10.0` 于 2026-12-15 作为 Pre-release 发布，含两个架构的签名 APK 与 r10 模块源码包。当前维护版仍待新 SHA 的 CI 结果；本节发布记录在本次 Release 完成后补充 |
+| **正式版发布** | `v0.11.0` 已于 2026-12-17 发布为 Stable，包含 ARM64 手机安装包、供 PC Android 模拟器测试的 x86_64 包，以及 r11 模块源码包。CI run `49931711292` 全绿，目标代码提交 `99f283c`。用户实体设备上的新输入与头显改动仍待复测。历史 `v0.10.0` 预发布保持不变 |
 
-> 当前状态：本轮鼠标、Start / Options、软键盘、IPD 窗口间距与性能面板改动已经本机编译和单测验证，尚待完整 CI 和用户头显实测。较早的 2026-11-10 设备验证只适用于当时的代码，不能代替本轮验收。
+> 当前状态：v0.11.0 正式版已发布。ARM64 与 x86_64 release 构建及每种架构 224 项 VR JVM 测试均通过，Android instrumentation 测试源码也通过编译。鼠标、手柄、软键盘、IPD 窗口间距和性能面板仍需要在用户的实体手机、手柄及 Cardboard 头显上复测。较早的 2026-11-10 设备验证只适用于当时的代码。
+> 下载：[v0.11.0 正式版](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0)。APK 优先安装到外部存储，SD 卡拔出或卸载时 App 可能被系统终止并暂时不可用。
 > 接手的 Agent 请先读当前交接文档 [`docs/HANDOFF.md`](docs/HANDOFF.md)。`docs/HANDOFF-2026-12-14.md` 是旧快照，版本状态请以新交接记录为准；
 > 技术事实基线见 [`docs/VR_IMPLEMENTATION_PLAN.md`](docs/VR_IMPLEMENTATION_PLAN.md)，
 > **要把这套 VR 移植到其他 App 时读 [`docs/VR_PORTING_GUIDE.md`](docs/VR_PORTING_GUIDE.md)**（踩坑全集 → 功能地图 → 架构思路 → 分步移植清单）。
