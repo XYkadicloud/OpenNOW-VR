@@ -2444,3 +2444,13 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 - 三个公开资产均已实际发起下载请求，返回成功且文件头为有效 ZIP / APK。GitHub 资产 digest 与本地 SHA-256 一致。
 - r12 模块源码 ZIP 共 113 个条目，包含 29 个 VR 核心 Kotlin 文件、宿主接入代码、VR 与输入测试、构建配置、SDK 参考源码和文档截图。源码来自构建提交，文档包含发布前整理的操作说明。`SOURCE_MAP.json` 与 `MANIFEST.txt` 文件大小及哈希已逐项核对。包大小为 11,395,390 字节，SHA-256 为 `b70a65bcb9c20f7425ad2dc147f5af37145069f9873dfd10f96a38e25ce34b61`。
 - 本轮备份位于仓库外 `outputs/backups/20261218-141113/`。没有更改用户的账号选择或认证程序，推送与发布从仓库外令牌配置读取凭据并禁用交互提示。
+
+## 29. 每次发布保留完整仓库源码 ZIP
+
+用户于 2026-12-18 明确要求每个版本保留 Git 记录，并在每次发布时附带整个仓库的完整源码 ZIP。本约定已写入根目录 `AGENTS.md`，后续发布继续执行。
+
+- 完整源码 ZIP 使用发布 APK 对应提交，包含该提交全部受 Git 管理的文件与目录结构，涵盖应用、第三方源码、构建脚本、测试和文档。Git 历史与版本标签保留在 GitHub。继续保留原有 VR 模块包。
+- v0.12.0 已补充 [OpenNOW-VR-v0.12.0-full-source.zip](https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.12.0/OpenNOW-VR-v0.12.0-full-source.zip)，对应提交 `48fc3f71238f0a7ae1776c0896bcb4453e102143`，包含 1,147 个受控文件，大小为 26,904,751 字节。
+- 已逐项比对 Git 文件清单，并计算每个文件的 Git blob 哈希核验内容。上传后已实际下载完整公开资产并核对 SHA-256，与 GitHub digest 相同，值为 `802bfdacad1471176e378c41637013a467b692e87220036a4cb6c513593e0f3d`。
+- 本次仅补充发布资产与发布约定，APK、应用源码及 v0.12.0 标签保持不变。校验记录位于仓库外 `outputs/release-v0.12.0-20261218/full-source-verification.json`。
+- 本次修改前备份位于仓库外 `outputs/backups/20261218-183713-full-source-policy/HANDOFF.md.bak`。
