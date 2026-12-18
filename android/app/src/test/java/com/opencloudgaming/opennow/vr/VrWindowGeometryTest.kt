@@ -61,6 +61,73 @@ class VrWindowGeometryTest {
     }
 
     @Test
+    fun streamMonitorPositionAndOffsetsChangeItsWorldTransform() {
+        val defaults = VrMatrix4.identity()
+        VrWindowGeometry.placeStreamMonitor(
+            out = defaults,
+            position = VrStreamMonitorPosition.TOP,
+            compact = true,
+            edgeX = 1f,
+            edgeDepth = 2f,
+            centerX = .2f,
+            depth = 2.2f,
+            centerY = .1f,
+            halfHeight = .8f,
+            aspect = VrWindowGeometry.statsAspect(compact = true),
+            scale = 1f,
+            offsetX = 0f,
+            offsetY = 0f,
+            depthOffset = 0f,
+        )
+        val adjusted = VrMatrix4.identity()
+        VrWindowGeometry.placeStreamMonitor(
+            out = adjusted,
+            position = VrStreamMonitorPosition.TOP,
+            compact = true,
+            edgeX = 1f,
+            edgeDepth = 2f,
+            centerX = .2f,
+            depth = 2.2f,
+            centerY = .1f,
+            halfHeight = .8f,
+            aspect = VrWindowGeometry.statsAspect(compact = true),
+            scale = 1.4f,
+            offsetX = .3f,
+            offsetY = -.2f,
+            depthOffset = .5f,
+        )
+        assertTrue(defaults[13] > .1f + .8f)
+        assertEquals(.3f, adjusted[12] - defaults[12], 1e-5f)
+        assertEquals(-.2f + (adjusted[5] - defaults[5]) * .62f,
+            adjusted[13] - defaults[13], 1e-5f)
+        assertEquals(-.5f, adjusted[14] - defaults[14], 1e-5f)
+        assertTrue(adjusted[5] > defaults[5])
+
+        val right = VrMatrix4.identity()
+        VrWindowGeometry.placeStreamMonitor(
+            out = right,
+            position = VrStreamMonitorPosition.RIGHT,
+            compact = false,
+            edgeX = 1.5f,
+            edgeDepth = 2f,
+            centerX = 0f,
+            depth = 2.2f,
+            centerY = 0f,
+            halfHeight = .8f,
+            aspect = VrWindowGeometry.statsAspect(compact = false),
+            scale = 1f,
+            offsetX = 0f,
+            offsetY = 0f,
+            depthOffset = 0f,
+        )
+        assertTrue("side-facing geometry must rotate around the viewer", kotlin.math.abs(right[2]) > .01f)
+        // The captured monitor's source plane is at z = -1. Its transformed center must stay
+        // at the edge's range, including rotation, without an extra forward/back translation.
+        assertEquals(kotlin.math.hypot(1.5f, 2f),
+            kotlin.math.hypot(-right[8] + right[12], -right[10] + right[14]), 1e-5f)
+    }
+
+    @Test
     fun dockAndKeyboardStayBelowTheWindowAcrossDisplayShapes() {
         val sizes = listOf(1024 to 768, 1920 to 1080, 2520 to 1080, 3840 to 1080, 1080 to 1920, 2341 to 1081)
         for ((w, h) in sizes) {

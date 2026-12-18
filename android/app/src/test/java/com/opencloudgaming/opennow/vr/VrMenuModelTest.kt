@@ -8,7 +8,7 @@ class VrMenuModelTest {
 
     @Test
     fun exposesAllRowsWithUniqueIds() {
-        assertEquals(35, VrMenuModel.items.size)
+        assertEquals(53, VrMenuModel.items.size)
         assertEquals(VrMenuItemId.STREAM_CONTROLS, VrMenuModel.itemsFor(VrMenuModel.pages.last()).first().id)
         assertEquals(VrMenuModel.items.size, VrMenuModel.items.map { it.id }.toSet().size)
         assertEquals(VrMenuItemId.SCREEN_SCALE, VrMenuModel.items.first().id)
@@ -231,31 +231,103 @@ class VrMenuModelTest {
 
     @Test
     fun pageStructureIsValid() {
-        assertEquals(5, VrMenuModel.pages.size)
-        assertEquals("画面", VrMenuModel.pages[0].title)
-        assertEquals("观看", VrMenuModel.pages[1].title)
-        assertEquals("操作", VrMenuModel.pages[2].title)
-        assertEquals("环境", VrMenuModel.pages[3].title)
-        assertEquals("快捷", VrMenuModel.pages[4].title)
+        assertEquals(6, VrMenuModel.pages.size)
+        assertEquals("画面", VrMenuModel.pages.single { it.id == "display" }.title)
+        assertEquals("观看", VrMenuModel.pages.single { it.id == "view" }.title)
+        assertEquals("操作", VrMenuModel.pages.single { it.id == "input" }.title)
+        assertEquals("性能", VrMenuModel.pages.single { it.id == "performance" }.title)
+        assertEquals("环境", VrMenuModel.pages.single { it.id == "env" }.title)
+        assertEquals("快捷", VrMenuModel.pages.single { it.id == "quick" }.title)
     }
 
     @Test
     fun itemsForPageReturnsCorrectSublists() {
-        val displayItems = VrMenuModel.itemsFor(VrMenuModel.pages[0])
-        assertEquals(10, displayItems.size)
+        val displayPage = VrMenuModel.pages.single { it.id == "display" }
+        val displayItems = VrMenuModel.itemsFor(displayPage)
+        assertEquals(11, displayItems.size)
         assertEquals(VrMenuItemId.SCREEN_SCALE, displayItems.first().id)
         assertEquals(VrMenuItemId.VERTICAL_FLIP, displayItems.last().id)
+        val ipdIndex = displayItems.indexOfFirst { it.id == VrMenuItemId.IPD_SCALE }
+        assertEquals(VrMenuItemId.EYE_WINDOW_SPACING, displayItems[ipdIndex + 1].id)
 
-        val viewItems = VrMenuModel.itemsFor(VrMenuModel.pages[1])
+        val viewItems = VrMenuModel.itemsFor(VrMenuModel.pages.single { it.id == "view" })
         assertEquals(5, viewItems.size)
         assertEquals(VrMenuItemId.VIEWER_MODE, viewItems.first().id)
         assertEquals(VrMenuItemId.RECENTER, viewItems.last().id)
     }
 
     @Test
+    fun performancePageExposesAllMonitorControlsAndKeepsItsRowsEditable() {
+        val page = VrMenuModel.pages.single { it.id == "performance" }
+        val pageItems = VrMenuModel.itemsFor(page)
+        assertEquals(17, pageItems.size)
+        assertEquals(VrMenuItemId.STREAM_MONITOR_DISPLAY, pageItems.first().id)
+        assertEquals(VrMenuItemId.STREAM_MONITOR_METRIC_DECODE_TIME, pageItems.last().id)
+        assertEquals(4, pageItems.count { it.kind == VrMenuItemKind.RANGE })
+        assertEquals(11, pageItems.count { it.kind == VrMenuItemKind.TOGGLE })
+        assertEquals(2, pageItems.count { it.kind == VrMenuItemKind.ENUM })
+
+        val defaults = VrSettings.DEFAULT
+        assertEquals("关闭", VrMenuModel.display(defaults, VrMenuItemId.STREAM_MONITOR_DISPLAY))
+        val compact = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_DISPLAY, 1)
+        assertEquals(VrStreamMonitorDisplay.COMPACT, compact.streamMonitorDisplay)
+        assertTrue(compact.showStreamMonitor)
+        assertEquals("紧凑", VrMenuModel.display(compact, VrMenuItemId.STREAM_MONITOR_DISPLAY))
+        val detailed = VrMenuModel.activate(compact, VrMenuItemId.STREAM_MONITOR_DISPLAY)
+        assertEquals(VrStreamMonitorDisplay.DETAILED, detailed.streamMonitorDisplay)
+        val offAgain = VrMenuModel.activate(detailed, VrMenuItemId.STREAM_MONITOR_DISPLAY)
+        assertEquals(VrStreamMonitorDisplay.OFF, offAgain.streamMonitorDisplay)
+        assertEquals(false, offAgain.showStreamMonitor)
+
+        val right = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_POSITION, 1)
+        assertEquals(VrStreamMonitorPosition.RIGHT, right.streamMonitorPosition)
+        assertEquals("右侧", VrMenuModel.display(right, VrMenuItemId.STREAM_MONITOR_POSITION))
+
+        val moved = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_OFFSET_X, 1)
+        assertEquals(VrRanges.STREAM_MONITOR_OFFSET_STEP, moved.streamMonitorOffsetX, 1e-6f)
+        assertEquals(moved.streamMonitorOffsetX,
+            VrMenuModel.rawValue(moved, VrMenuItemId.STREAM_MONITOR_OFFSET_X), 0f)
+        assertEquals("+0.05 m", VrMenuModel.display(moved, VrMenuItemId.STREAM_MONITOR_OFFSET_X))
+        val movedY = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_OFFSET_Y, -1)
+        assertEquals(-VrRanges.STREAM_MONITOR_OFFSET_STEP, movedY.streamMonitorOffsetY, 1e-6f)
+        assertEquals(movedY.streamMonitorOffsetY,
+            VrMenuModel.rawValue(movedY, VrMenuItemId.STREAM_MONITOR_OFFSET_Y), 0f)
+        val deeper = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET, 1)
+        assertEquals(VrRanges.STREAM_MONITOR_DEPTH_STEP, deeper.streamMonitorDepthOffset, 1e-6f)
+        assertEquals(deeper.streamMonitorDepthOffset,
+            VrMenuModel.rawValue(deeper, VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET), 0f)
+        val larger = VrMenuModel.adjust(defaults, VrMenuItemId.STREAM_MONITOR_SCALE, 1)
+        assertEquals(1f + VrRanges.STREAM_MONITOR_SCALE_STEP, larger.streamMonitorScale, 1e-6f)
+        assertEquals(larger.streamMonitorScale,
+            VrMenuModel.rawValue(larger, VrMenuItemId.STREAM_MONITOR_SCALE), 0f)
+
+        val metricIds = listOf(
+            VrMenuItemId.STREAM_MONITOR_METRIC_FPS,
+            VrMenuItemId.STREAM_MONITOR_METRIC_LATENCY,
+            VrMenuItemId.STREAM_MONITOR_METRIC_BITRATE,
+            VrMenuItemId.STREAM_MONITOR_METRIC_BATTERY,
+            VrMenuItemId.STREAM_MONITOR_METRIC_RESOLUTION,
+            VrMenuItemId.STREAM_MONITOR_METRIC_CODEC,
+            VrMenuItemId.STREAM_MONITOR_METRIC_JITTER,
+            VrMenuItemId.STREAM_MONITOR_METRIC_PACKET_LOSS,
+            VrMenuItemId.STREAM_MONITOR_METRIC_GAME_FPS,
+            VrMenuItemId.STREAM_MONITOR_METRIC_RECEIVED_DECODED_FPS,
+            VrMenuItemId.STREAM_MONITOR_METRIC_DECODE_TIME,
+        )
+        metricIds.forEach { id ->
+            val hidden = VrMenuModel.adjust(defaults, id, 1)
+            assertEquals("$id should switch off", 0f, VrMenuModel.rawValue(hidden, id), 0f)
+            assertEquals("$id display", "关", VrMenuModel.display(hidden, id))
+            val shown = VrMenuModel.activate(hidden, id)
+            assertEquals("$id should switch back on", 1f, VrMenuModel.rawValue(shown, id), 0f)
+            assertEquals("$id display", "开", VrMenuModel.display(shown, id))
+        }
+    }
+
+    @Test
     fun clampToPageKeepsSelectionInsidePage() {
-        val displayPage = VrMenuModel.pages[0]
-        val viewPage = VrMenuModel.pages[1]
+        val displayPage = VrMenuModel.pages.single { it.id == "display" }
+        val viewPage = VrMenuModel.pages.single { it.id == "view" }
         // Clamp selection 0 (first of display page) when on view page -> should clamp to view page first
         assertEquals(
             VrMenuModel.firstIndexOf(viewPage),
@@ -314,7 +386,7 @@ class VrMenuModelTest {
 
     @Test
     fun passthroughRowsArePresentOnTheEnvironmentPage() {
-        val env = VrMenuModel.itemsFor(VrMenuModel.pages[3])
+        val env = VrMenuModel.itemsFor(VrMenuModel.pages.single { it.id == "env" })
         assertEquals(13, env.size)
         assertEquals(VrMenuItemId.BACKGROUND, env.first().id)
         assertEquals(VrMenuItemId.PASSTHROUGH_HEAD_LOCKED, env.last().id)
@@ -443,7 +515,7 @@ class VrMenuModelTest {
 
     @Test
     fun thirteenRowEnvironmentPageScrollsDownToItsLastRow() {
-        val env = VrMenuModel.pages[3]
+        val env = VrMenuModel.pages.single { it.id == "env" }
         val first = VrMenuModel.firstIndexOf(env)
         val items = VrMenuModel.itemsFor(env)
         assertEquals(13, items.size)
@@ -456,7 +528,7 @@ class VrMenuModelTest {
 
     @Test
     fun windowOnlyMovesWhenSelectionPassesItsBottomEdge() {
-        val env = VrMenuModel.pages[3]
+        val env = VrMenuModel.pages.single { it.id == "env" }
         val first = VrMenuModel.firstIndexOf(env)
         // The first five rows all render in the top window.
         (0 until VrMenuModel.VISIBLE_ROWS).forEach { row ->
@@ -474,7 +546,7 @@ class VrMenuModelTest {
 
     @Test
     fun visibleWindowIsStatelessClampsOutOfRangeSelectionAndHonoursCustomRowCounts() {
-        val env = VrMenuModel.pages[3]
+        val env = VrMenuModel.pages.single { it.id == "env" }
         val last = VrMenuModel.itemsFor(env).size - 1
         val w = VrMenuModel.visibleWindowFor(env, 100_000)
         assertEquals(last, w.last)
@@ -488,7 +560,7 @@ class VrMenuModelTest {
     }
 
     @Test fun displayPageScrollsAndShorterPagesHaveNoEmptyItems() {
-        val display = VrMenuModel.pages.first()
+        val display = VrMenuModel.pages.single { it.id == "display" }
         assertEquals(0..4, VrMenuModel.visibleWindowFor(display, 0))
         assertEquals(1..5, VrMenuModel.visibleWindowFor(display, 5))
         assertEquals(5..9, VrMenuModel.visibleWindowFor(display, 9))

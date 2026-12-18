@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +47,7 @@ internal val LocalVrKeyboardInset = compositionLocalOf { 0.dp }
  * re-focus the only field in the window, so a zero IME inset is not a reliable dismissal event. */
 internal class VrEditorActions {
     var finish: ((submit: Boolean) -> Unit)? = null
+    var remoteKeySent: (() -> Unit)? = null
     var streamKeyboard by mutableStateOf(false)
 }
 internal val LocalVrEditorActions = staticCompositionLocalOf<VrEditorActions?> { null }
@@ -108,9 +110,9 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
     var layout by remember(target, actions.streamKeyboard) {
         mutableStateOf(VrKeyboardLayout(stream = actions.streamKeyboard))
     }
-    var latchedModifiers by remember(target) { mutableStateOf(emptySet<Int>()) }
+    var latchedModifiers by remember(target, actions.streamKeyboard) { mutableStateOf(emptySet<Int>()) }
     val focus = LocalFocusManager.current
-    DisposableEffect(target, focus, actions) {
+    DisposableEffect(target, focus, actions, actions.streamKeyboard) {
         lateinit var handle: (Int, Int, Int) -> Boolean
         fun releaseKeyboard() {
             if (VrSession.keyboardKey === handle) {
@@ -141,47 +143,58 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
             }
         }
         fun activate() {
-            layout.functionKey?.let { function ->
-                if (function.keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
-                    function.keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
-                    function.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT
-                ) {
-                    latchedModifiers = toggleVrKeyboardModifier(latchedModifiers, function.keyCode)
-                } else {
-                    val modifiers = latchedModifiers + listOfNotNull(function.modifier)
-                    sendFunctionKey(function, modifiers)
-                    latchedModifiers = latchedModifiers - KeyEvent.KEYCODE_SHIFT_LEFT
-                }
+            val key = layout.selected
+            key.modifier?.let { modifierKey ->
+                latchedModifiers = toggleVrKeyboardModifier(latchedModifiers, modifierKey)
+                layout = layout.copy(
+                    shift = latchedModifiers.any {
+                        it == KeyEvent.KEYCODE_SHIFT_LEFT || it == KeyEvent.KEYCODE_SHIFT_RIGHT
+                    },
+                )
                 return
             }
-            when (val key = layout.selected) {
-                VrKeyboardLayout.CASE -> layout = layout.toggleCase()
-                VrKeyboardLayout.PAGE -> layout = layout.togglePage()
-                VrKeyboardLayout.LETTERS -> layout = if (layout.stream && layout.functions) {
-                    layout.copy(row = 1, column = 0, shift = false, symbols = false, functions = false)
-                } else {
-                    layout.togglePage()
+            fun clearLatchedShift() {
+                latchedModifiers = latchedModifiers - KeyEvent.KEYCODE_SHIFT_LEFT - KeyEvent.KEYCODE_SHIFT_RIGHT
+                layout = layout.copy(shift = false)
+            }
+            val shortcut = latchedModifiers.any {
+                it != KeyEvent.KEYCODE_SHIFT_LEFT && it != KeyEvent.KEYCODE_SHIFT_RIGHT
+            }
+            if ((shortcut || (latchedModifiers.isNotEmpty() && key.text == null)) &&
+                key.action != VrKeyboardAction.CAPS_LOCK && key.keyCode != null
+            ) {
+                sendFunctionKey(VrFunctionKey(key.label, key.keyCode), latchedModifiers, target, actions)
+                clearLatchedShift()
+                return
+            }
+            when (key.action) {
+                VrKeyboardAction.BACKSPACE -> {
+                    if (actions.streamKeyboard) {
+                        sendFunctionKey(VrFunctionKey("Backspace", KeyEvent.KEYCODE_DEL), emptySet(), target, actions)
+                    } else target.delete()
+                    clearLatchedShift()
                 }
-                VrKeyboardLayout.FUNCTIONS -> layout = layout.toggleFunctions()
-                VrKeyboardLayout.ERASE -> target.delete()
-                VrKeyboardLayout.SUBMIT -> finish(submit = true)
-                VrKeyboardLayout.SPACE -> target.connection.commitText(" ", 1)
-                else -> {
-                    if (KeyEvent.KEYCODE_CTRL_LEFT in latchedModifiers ||
-                        KeyEvent.KEYCODE_ALT_LEFT in latchedModifiers
-                    ) {
-                        val keyCode = key.singleOrNull()?.let(::streamCharacterKeyCode)
-                        if (keyCode != null) {
-                            sendFunctionKey(VrFunctionKey(key, keyCode), latchedModifiers)
-                        } else {
-                            target.connection.commitText(key, 1)
-                        }
+                VrKeyboardAction.SUBMIT -> {
+                    clearLatchedShift()
+                    finish(submit = true)
+                }
+                VrKeyboardAction.SPACE -> {
+                    target.connection.commitText(" ", 1)
+                    clearLatchedShift()
+                }
+                VrKeyboardAction.CAPS_LOCK -> {
+                    layout = layout.toggleCase()
+                }
+                null -> {
+                    val text = key.textValue(layout.shift, layout.capsLock)
+                    if (text != null) {
+                        target.connection.commitText(text, 1)
                     } else {
-                        target.connection.commitText(
-                            if (KeyEvent.KEYCODE_SHIFT_LEFT in latchedModifiers) key.uppercase() else key, 1,
-                        )
+                        key.keyCode?.let {
+                            sendFunctionKey(VrFunctionKey(key.label, it), latchedModifiers, target, actions)
+                        }
                     }
-                    latchedModifiers = latchedModifiers - KeyEvent.KEYCODE_SHIFT_LEFT
+                    clearLatchedShift()
                 }
             }
         }
@@ -198,7 +211,11 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
                     true
                 }
                 VrKeys.BUTTON_X -> {
-                    if (down) target.delete()
+                    if (down) {
+                        if (actions.streamKeyboard) {
+                            sendFunctionKey(VrFunctionKey("Backspace", KeyEvent.KEYCODE_DEL), emptySet(), target, actions)
+                        } else target.delete()
+                    }
                     true
                 }
                 VrKeys.BUTTON_Y -> {
@@ -225,22 +242,29 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
     val regular = remember { Brush.verticalGradient(listOf(Color(0xff354d65), Color(0xff192d42))) }
     val action = remember { Brush.verticalGradient(listOf(Color(0xff215166), Color(0xff123443))) }
     val active = remember { Brush.verticalGradient(listOf(Color(0xffb2f8ff), Color(0xff51dcfc))) }
+    val latched = remember { Brush.verticalGradient(listOf(Color(0xff72517c), Color(0xff473055))) }
     Column(modifier) {
         layout.rows.forEachIndexed { y, row ->
             Row(Modifier.fillMaxWidth().weight(1f)) {
-                row.forEachIndexed { x, label ->
+                row.forEachIndexed { x, key ->
+                    if (key.gapBefore > 0f) Spacer(Modifier.weight(key.gapBefore).fillMaxSize())
                     val selected = y == layout.row && x == layout.column
+                    val pressed = key.modifier in latchedModifiers ||
+                        (key.action == VrKeyboardAction.CAPS_LOCK && layout.capsLock)
+                    val label = key.displayLabel(layout.shift, layout.capsLock)
                     BoxWithConstraints(
-                        Modifier.weight(1f).fillMaxSize().background(
+                        Modifier.weight(key.width).fillMaxSize().background(
                             when {
                                 selected -> active
+                                pressed -> latched
                                 y == layout.rows.lastIndex -> action
                                 else -> regular
                             },
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val size = minOf(24f, maxHeight.value * .62f, maxWidth.value * .42f)
+                        val size = minOf(24f, maxHeight.value * .62f,
+                            maxWidth.value * .9f / maxOf(1f, label.length * .62f))
                         BasicText(
                             label,
                             style = TextStyle(
@@ -253,13 +277,19 @@ private fun VrKeyboardPanel(target: VrEditor, actions: VrEditorActions, modifier
                         )
                     }
                 }
+                val trailing = VR_KEYBOARD_WIDTH - row.sumOf { (it.width + it.gapBefore).toDouble() }.toFloat()
+                if (trailing > 0f) Spacer(Modifier.weight(trailing).fillMaxSize())
             }
         }
     }
 }
 
-private fun sendFunctionKey(key: VrFunctionKey, modifiers: Set<Int> = emptySet()) {
-    val send = VrSession.sendKeyboardKey ?: return
+private fun sendFunctionKey(
+    key: VrFunctionKey,
+    modifiers: Set<Int>,
+    target: VrEditor,
+    actions: VrEditorActions,
+) {
     val now = android.os.SystemClock.uptimeMillis()
     val meta = vrKeyboardMetaState(modifiers)
     val device = android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
@@ -267,12 +297,15 @@ private fun sendFunctionKey(key: VrFunctionKey, modifiers: Set<Int> = emptySet()
         now, android.os.SystemClock.uptimeMillis(), action, key.keyCode, 0, meta,
         device, 0, 0, InputDevice.SOURCE_KEYBOARD,
     )
-    send(event(KeyEvent.ACTION_DOWN))
-    send(event(KeyEvent.ACTION_UP))
-}
-
-private fun streamCharacterKeyCode(char: Char): Int? = when (char.lowercaseChar()) {
-    in 'a'..'z' -> KeyEvent.KEYCODE_A + char.lowercaseChar().code - 'a'.code
-    in '0'..'9' -> KeyEvent.KEYCODE_0 + char.code - '0'.code
-    else -> null
+    val send = if (actions.streamKeyboard) VrSession.sendKeyboardKey else null
+    if (send != null) {
+        send(event(KeyEvent.ACTION_DOWN))
+        send(event(KeyEvent.ACTION_UP))
+        // Navigation and shortcuts can change the remote field or cursor. Its text cannot be
+        // read back, so stop applying suffix edits based on the previous local draft.
+        actions.remoteKeySent?.invoke()
+    } else {
+        target.connection.sendKeyEvent(event(KeyEvent.ACTION_DOWN))
+        target.connection.sendKeyEvent(event(KeyEvent.ACTION_UP))
+    }
 }

@@ -135,6 +135,7 @@ internal fun StreamKeyboardBar(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
     inVr: Boolean = VrSession.enabled.collectAsStateWithLifecycle().value,
+    onRemoteKey: () -> Unit = {},
 ) {
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -145,6 +146,7 @@ internal fun StreamKeyboardBar(
     var clearConfirmationOpen by remember { mutableStateOf(false) }
     var neverAskAgain by remember { mutableStateOf(false) }
     val actions = LocalVrEditorActions.current
+    val resetDraft by rememberUpdatedState(onRemoteKey)
     var focused by remember { mutableStateOf(false) }
     var finished by remember(inVr) { mutableStateOf(false) }
     val finish by rememberUpdatedState<(Boolean) -> Unit> { submit ->
@@ -158,10 +160,12 @@ internal fun StreamKeyboardBar(
         DisposableEffect(actions) {
             val handler: (Boolean) -> Unit = { finish(it) }
             actions.finish = handler
+            actions.remoteKeySent = { resetDraft() }
             actions.streamKeyboard = true
             onDispose {
                 if (actions.finish === handler) {
                     actions.finish = null
+                    actions.remoteKeySent = null
                     actions.streamKeyboard = false
                 }
             }

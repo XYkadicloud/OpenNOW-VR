@@ -11,6 +11,7 @@ enum class VrMenuItemId {
     CURVATURE,
     VERTICAL_OFFSET,
     IPD_SCALE,
+    EYE_WINDOW_SPACING,
     SCREEN_FILL_MODE,
     ZOOM_SCALE,
     HORIZONTAL_MIRROR,
@@ -25,6 +26,24 @@ enum class VrMenuItemId {
     GAMEPAD_DEAD_ZONE,
     MENU_REPEAT,
     SHOW_STATUS,
+    // 性能面板
+    STREAM_MONITOR_DISPLAY,
+    STREAM_MONITOR_POSITION,
+    STREAM_MONITOR_OFFSET_X,
+    STREAM_MONITOR_OFFSET_Y,
+    STREAM_MONITOR_DEPTH_OFFSET,
+    STREAM_MONITOR_SCALE,
+    STREAM_MONITOR_METRIC_FPS,
+    STREAM_MONITOR_METRIC_LATENCY,
+    STREAM_MONITOR_METRIC_BITRATE,
+    STREAM_MONITOR_METRIC_BATTERY,
+    STREAM_MONITOR_METRIC_RESOLUTION,
+    STREAM_MONITOR_METRIC_CODEC,
+    STREAM_MONITOR_METRIC_JITTER,
+    STREAM_MONITOR_METRIC_PACKET_LOSS,
+    STREAM_MONITOR_METRIC_GAME_FPS,
+    STREAM_MONITOR_METRIC_RECEIVED_DECODED_FPS,
+    STREAM_MONITOR_METRIC_DECODE_TIME,
     // 环境
     BACKGROUND,
     BACKGROUND_BRIGHTNESS,
@@ -68,10 +87,31 @@ data class VrMenuPage(
 data class VrConfirmResult(val settings: VrSettings, val editing: Boolean)
 
 object VrMenuModel {
+    private data class MonitorMetric(
+        val read: (VrStreamMonitorMetrics) -> Boolean,
+        val write: (VrStreamMonitorMetrics, Boolean) -> VrStreamMonitorMetrics,
+    )
+
+    private val monitorMetrics = mapOf(
+        VrMenuItemId.STREAM_MONITOR_METRIC_FPS to MonitorMetric({ it.fps }, { m, v -> m.copy(fps = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_LATENCY to MonitorMetric({ it.latency }, { m, v -> m.copy(latency = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_BITRATE to MonitorMetric({ it.bitrate }, { m, v -> m.copy(bitrate = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_BATTERY to MonitorMetric({ it.battery }, { m, v -> m.copy(battery = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_RESOLUTION to MonitorMetric({ it.resolution }, { m, v -> m.copy(resolution = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_CODEC to MonitorMetric({ it.codec }, { m, v -> m.copy(codec = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_JITTER to MonitorMetric({ it.jitter }, { m, v -> m.copy(jitter = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_PACKET_LOSS to MonitorMetric({ it.packetLoss }, { m, v -> m.copy(packetLoss = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_GAME_FPS to MonitorMetric({ it.gameFps }, { m, v -> m.copy(gameFps = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_RECEIVED_DECODED_FPS to MonitorMetric(
+            { it.receivedDecodedFps }, { m, v -> m.copy(receivedDecodedFps = v) }),
+        VrMenuItemId.STREAM_MONITOR_METRIC_DECODE_TIME to MonitorMetric({ it.decodeTime }, { m, v -> m.copy(decodeTime = v) }),
+    )
+
     val pages: List<VrMenuPage> = listOf(
         VrMenuPage("display", "画面", "幕布几何、亮度与填充方式"),
         VrMenuPage("view", "观看", "视角模式、头部追踪与辅助线"),
         VrMenuPage("input", "操作", "手柄与菜单响应"),
+        VrMenuPage("performance", "性能", "性能面板样式、位置与显示内容"),
         VrMenuPage("env", "环境", "360° 背景与摄像头透视"),
         VrMenuPage("quick", "快捷", "串流控制、校准、恢复默认与退出"),
     )
@@ -81,7 +121,7 @@ object VrMenuModel {
      * global index; [pageRanges] maps it back onto the second-level pages.
      */
     val items: List<VrMenuItem> = listOf(
-        // 画面 (0..9)
+        // 画面
         VrMenuItem(VrMenuItemId.SCREEN_SCALE, "串流窗口大小", VrMenuItemKind.RANGE,
             VrRanges.SCREEN_SCALE_MIN, VrRanges.SCREEN_SCALE_MAX, VrRanges.SCREEN_SCALE_STEP),
         VrMenuItem(VrMenuItemId.SCREEN_DISTANCE, "幕布距离", VrMenuItemKind.RANGE,
@@ -94,25 +134,54 @@ object VrMenuModel {
             VrRanges.VERTICAL_OFFSET_MIN, VrRanges.VERTICAL_OFFSET_MAX, VrRanges.VERTICAL_OFFSET_STEP),
         VrMenuItem(VrMenuItemId.IPD_SCALE, "瞳距 / IPD", VrMenuItemKind.RANGE,
             VrRanges.IPD_SCALE_MIN, VrRanges.IPD_SCALE_MAX, VrRanges.IPD_SCALE_STEP),
+        VrMenuItem(VrMenuItemId.EYE_WINDOW_SPACING, "左右眼窗口间距", VrMenuItemKind.RANGE,
+            VrRanges.EYE_WINDOW_SPACING_MIN, VrRanges.EYE_WINDOW_SPACING_MAX,
+            VrRanges.EYE_WINDOW_SPACING_STEP),
         VrMenuItem(VrMenuItemId.SCREEN_FILL_MODE, "画面填充", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.ZOOM_SCALE, "整体放大", VrMenuItemKind.RANGE,
             VrRanges.ZOOM_MIN, VrRanges.ZOOM_MAX, VrRanges.ZOOM_STEP),
         VrMenuItem(VrMenuItemId.HORIZONTAL_MIRROR, "串流左右镜像", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.VERTICAL_FLIP, "串流上下翻转", VrMenuItemKind.TOGGLE),
-        // 观看 (10..14)
+        // 观看
         VrMenuItem(VrMenuItemId.VIEWER_MODE, "视角模式", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.HEAD_TRACKING, "头部追踪", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.HEAD_SENSITIVITY, "追踪灵敏度", VrMenuItemKind.RANGE,
             VrRanges.HEAD_SENSITIVITY_MIN, VrRanges.HEAD_SENSITIVITY_MAX, VrRanges.HEAD_SENSITIVITY_STEP),
         VrMenuItem(VrMenuItemId.CENTER_ALIGN_LINE, "中心辅助线", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.RECENTER, "重置中心点", VrMenuItemKind.ACTION),
-        // 操作 (15..17)
+        // 操作
         VrMenuItem(VrMenuItemId.GAMEPAD_DEAD_ZONE, "手柄死区", VrMenuItemKind.RANGE,
             VrRanges.DEAD_ZONE_MIN, VrRanges.DEAD_ZONE_MAX, VrRanges.DEAD_ZONE_STEP),
         VrMenuItem(VrMenuItemId.MENU_REPEAT, "摇杆重复间隔", VrMenuItemKind.RANGE,
             VrRanges.REPEAT_MIN_MS.toFloat(), VrRanges.REPEAT_MAX_MS.toFloat(), VrRanges.REPEAT_STEP_MS.toFloat()),
         VrMenuItem(VrMenuItemId.SHOW_STATUS, "显示状态", VrMenuItemKind.TOGGLE),
-        // 环境 (18..30)
+        // 性能面板
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_DISPLAY, "性能面板显示方式", VrMenuItemKind.ENUM),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_POSITION, "性能面板位置", VrMenuItemKind.ENUM),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_OFFSET_X, "性能面板左右位置", VrMenuItemKind.RANGE,
+            VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+            VrRanges.STREAM_MONITOR_OFFSET_STEP),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_OFFSET_Y, "性能面板上下位置", VrMenuItemKind.RANGE,
+            VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+            VrRanges.STREAM_MONITOR_OFFSET_STEP),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET, "性能面板深度", VrMenuItemKind.RANGE,
+            VrRanges.STREAM_MONITOR_DEPTH_MIN, VrRanges.STREAM_MONITOR_DEPTH_MAX,
+            VrRanges.STREAM_MONITOR_DEPTH_STEP),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_SCALE, "性能面板大小", VrMenuItemKind.RANGE,
+            VrRanges.STREAM_MONITOR_SCALE_MIN, VrRanges.STREAM_MONITOR_SCALE_MAX,
+            VrRanges.STREAM_MONITOR_SCALE_STEP),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_FPS, "显示帧率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_LATENCY, "显示延迟", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_BITRATE, "显示码率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_BATTERY, "显示电量", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_RESOLUTION, "显示分辨率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_CODEC, "显示编码格式", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_JITTER, "显示网络抖动", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_PACKET_LOSS, "显示丢包率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_GAME_FPS, "显示游戏帧率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_RECEIVED_DECODED_FPS, "显示接收 / 解码帧率", VrMenuItemKind.TOGGLE),
+        VrMenuItem(VrMenuItemId.STREAM_MONITOR_METRIC_DECODE_TIME, "显示解码耗时", VrMenuItemKind.TOGGLE),
+        // 环境
         VrMenuItem(VrMenuItemId.BACKGROUND, "360° 背景图", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.BACKGROUND_BRIGHTNESS, "背景亮度", VrMenuItemKind.RANGE,
             VrRanges.BACKGROUND_BRIGHTNESS_MIN, VrRanges.BACKGROUND_BRIGHTNESS_MAX,
@@ -136,15 +205,30 @@ object VrMenuModel {
         VrMenuItem(VrMenuItemId.PASSTHROUGH_ROTATION, "透视画面旋转", VrMenuItemKind.ENUM),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_MIRROR, "透视左右镜像", VrMenuItemKind.TOGGLE),
         VrMenuItem(VrMenuItemId.PASSTHROUGH_HEAD_LOCKED, "透视窗口位置", VrMenuItemKind.TOGGLE),
-        // 快捷 (31..34)
+        // 快捷
         VrMenuItem(VrMenuItemId.STREAM_CONTROLS, "串流控制", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.SCAN_QR, "纸盒扫码校准", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.RESET_DEFAULTS, "恢复默认", VrMenuItemKind.ACTION),
         VrMenuItem(VrMenuItemId.EXIT_VR, "退出 VR", VrMenuItemKind.ACTION),
     )
 
-    /** Index range of each page inside [items]. Verified at class-init so a bad split fails fast. */
-    private val pageRanges: List<IntRange> = listOf(0..9, 10..14, 15..17, 18..30, 31..34)
+    /** Derive page slices from each section's first row so adding rows cannot shift fixed offsets. */
+    private val pageStartItemIds = listOf(
+        VrMenuItemId.SCREEN_SCALE,
+        VrMenuItemId.VIEWER_MODE,
+        VrMenuItemId.GAMEPAD_DEAD_ZONE,
+        VrMenuItemId.STREAM_MONITOR_DISPLAY,
+        VrMenuItemId.BACKGROUND,
+        VrMenuItemId.STREAM_CONTROLS,
+    )
+    private val pageRanges: List<IntRange> = pageStartItemIds.mapIndexed { index, startId ->
+        val start = items.indexOfFirst { it.id == startId }
+        val endExclusive = pageStartItemIds.getOrNull(index + 1)?.let { nextId ->
+            items.indexOfFirst { it.id == nextId }
+        } ?: items.size
+        require(start >= 0 && endExclusive > start) { "invalid page start $startId" }
+        start until endExclusive
+    }
 
     init {
         require(pageRanges.size == pages.size) { "page count mismatch" }
@@ -204,6 +288,15 @@ object VrMenuModel {
         VrMenuItemId.CURVATURE -> settings.curvature
         VrMenuItemId.VERTICAL_OFFSET -> settings.screenVerticalOffset
         VrMenuItemId.IPD_SCALE -> settings.ipdScale
+        VrMenuItemId.EYE_WINDOW_SPACING -> settings.eyeWindowSpacing
+        VrMenuItemId.STREAM_MONITOR_DISPLAY -> settings.streamMonitorDisplay.ordinal.toFloat() /
+            (VrStreamMonitorDisplay.values().size - 1).toFloat()
+        VrMenuItemId.STREAM_MONITOR_POSITION -> settings.streamMonitorPosition.ordinal.toFloat() /
+            (VrStreamMonitorPosition.values().size - 1).toFloat()
+        VrMenuItemId.STREAM_MONITOR_OFFSET_X -> settings.streamMonitorOffsetX
+        VrMenuItemId.STREAM_MONITOR_OFFSET_Y -> settings.streamMonitorOffsetY
+        VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET -> settings.streamMonitorDepthOffset
+        VrMenuItemId.STREAM_MONITOR_SCALE -> settings.streamMonitorScale
         VrMenuItemId.SCREEN_FILL_MODE -> if (settings.screenFillMode == VrScreenFillMode.FILL) 1f else 0f
         VrMenuItemId.ZOOM_SCALE -> settings.zoomScale
         VrMenuItemId.VIEWER_MODE -> if (settings.viewerMode == VrViewerMode.CARDBOARD) 0f else 1f
@@ -239,7 +332,7 @@ object VrMenuModel {
                 (VrPassthroughRotation.values().size - 1).toFloat()
         VrMenuItemId.PASSTHROUGH_MIRROR -> if (settings.passthroughMirror) 1f else 0f
         VrMenuItemId.PASSTHROUGH_HEAD_LOCKED -> if (settings.passthroughHeadLocked) 1f else 0f
-        else -> 0f
+        else -> if (monitorMetrics[id]?.read?.invoke(settings.streamMonitorMetrics) == true) 1f else 0f
     }
 
     fun display(settings: VrSettings, id: VrMenuItemId, confirm: String = "A"): String = when (id) {
@@ -249,6 +342,32 @@ object VrMenuModel {
         VrMenuItemId.CURVATURE -> String.format(Locale.US, "%.1f", settings.curvature)
         VrMenuItemId.VERTICAL_OFFSET -> String.format(Locale.US, "%+.1f m", settings.screenVerticalOffset)
         VrMenuItemId.IPD_SCALE -> String.format(Locale.US, "%.2f x", settings.ipdScale)
+        VrMenuItemId.EYE_WINDOW_SPACING -> String.format(Locale.US, "%.2f x", settings.eyeWindowSpacing)
+        VrMenuItemId.STREAM_MONITOR_DISPLAY -> when (settings.streamMonitorDisplay) {
+            VrStreamMonitorDisplay.OFF -> "关闭"
+            VrStreamMonitorDisplay.COMPACT -> "紧凑"
+            VrStreamMonitorDisplay.DETAILED -> "详细"
+        }
+        VrMenuItemId.STREAM_MONITOR_POSITION -> when (settings.streamMonitorPosition) {
+            VrStreamMonitorPosition.TOP -> "上方"
+            VrStreamMonitorPosition.RIGHT -> "右侧"
+        }
+        VrMenuItemId.STREAM_MONITOR_OFFSET_X -> String.format(Locale.US, "%+.2f m", settings.streamMonitorOffsetX)
+        VrMenuItemId.STREAM_MONITOR_OFFSET_Y -> String.format(Locale.US, "%+.2f m", settings.streamMonitorOffsetY)
+        VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET ->
+            String.format(Locale.US, "%+.2f m", settings.streamMonitorDepthOffset)
+        VrMenuItemId.STREAM_MONITOR_SCALE -> String.format(Locale.US, "%.2f x", settings.streamMonitorScale)
+        VrMenuItemId.STREAM_MONITOR_METRIC_FPS,
+        VrMenuItemId.STREAM_MONITOR_METRIC_LATENCY,
+        VrMenuItemId.STREAM_MONITOR_METRIC_BITRATE,
+        VrMenuItemId.STREAM_MONITOR_METRIC_BATTERY,
+        VrMenuItemId.STREAM_MONITOR_METRIC_RESOLUTION,
+        VrMenuItemId.STREAM_MONITOR_METRIC_CODEC,
+        VrMenuItemId.STREAM_MONITOR_METRIC_JITTER,
+        VrMenuItemId.STREAM_MONITOR_METRIC_PACKET_LOSS,
+        VrMenuItemId.STREAM_MONITOR_METRIC_GAME_FPS,
+        VrMenuItemId.STREAM_MONITOR_METRIC_RECEIVED_DECODED_FPS,
+        VrMenuItemId.STREAM_MONITOR_METRIC_DECODE_TIME -> if (rawValue(settings, id) > 0f) "开" else "关"
         VrMenuItemId.SCREEN_FILL_MODE -> if (settings.screenFillMode == VrScreenFillMode.FILL) {
             "上下填满"
         } else {
@@ -356,19 +475,24 @@ object VrMenuModel {
     fun activate(settings: VrSettings, id: VrMenuItemId): VrSettings = when (id) {
         VrMenuItemId.RESET_DEFAULTS -> VrSettings.DEFAULT
         VrMenuItemId.RECENTER -> { VrSession.recenter(); settings }
-        VrMenuItemId.SCREEN_FILL_MODE, VrMenuItemId.VIEWER_MODE -> toggle(settings, id)
-        VrMenuItemId.HEAD_TRACKING, VrMenuItemId.SHOW_STATUS,
-        VrMenuItemId.HORIZONTAL_MIRROR, VrMenuItemId.VERTICAL_FLIP,
-        VrMenuItemId.CENTER_ALIGN_LINE, VrMenuItemId.BACKGROUND,
-        VrMenuItemId.PASSTHROUGH, VrMenuItemId.PASSTHROUGH_FACING,
-        VrMenuItemId.PASSTHROUGH_ASPECT, VrMenuItemId.PASSTHROUGH_MODE,
-        VrMenuItemId.PASSTHROUGH_RESOLUTION, VrMenuItemId.PASSTHROUGH_FPS,
-        VrMenuItemId.PASSTHROUGH_ROTATION, VrMenuItemId.PASSTHROUGH_MIRROR,
-        VrMenuItemId.PASSTHROUGH_HEAD_LOCKED -> toggle(settings, id)
-        else -> settings
+        else -> when (items.first { it.id == id }.kind) {
+            VrMenuItemKind.TOGGLE, VrMenuItemKind.ENUM -> toggle(settings, id)
+            VrMenuItemKind.RANGE, VrMenuItemKind.ACTION -> settings
+        }
     }.sanitized()
 
     private fun toggle(settings: VrSettings, id: VrMenuItemId): VrSettings = when (id) {
+        VrMenuItemId.STREAM_MONITOR_DISPLAY -> {
+            val next = VrStreamMonitorDisplay.values()[
+                (settings.streamMonitorDisplay.ordinal + 1) % VrStreamMonitorDisplay.values().size
+            ]
+            settings.copy(streamMonitorDisplay = next, showStreamMonitor = next != VrStreamMonitorDisplay.OFF)
+        }
+        VrMenuItemId.STREAM_MONITOR_POSITION -> settings.copy(
+            streamMonitorPosition = if (settings.streamMonitorPosition == VrStreamMonitorPosition.TOP) {
+                VrStreamMonitorPosition.RIGHT
+            } else VrStreamMonitorPosition.TOP,
+        )
         VrMenuItemId.VIEWER_MODE -> settings.copy(
             viewerMode = if (settings.viewerMode == VrViewerMode.CARDBOARD) {
                 VrViewerMode.SIMULATION
@@ -433,7 +557,10 @@ object VrMenuModel {
         VrMenuItemId.PASSTHROUGH_MIRROR -> settings.copy(passthroughMirror = !settings.passthroughMirror)
         VrMenuItemId.PASSTHROUGH_HEAD_LOCKED ->
             settings.copy(passthroughHeadLocked = !settings.passthroughHeadLocked)
-        else -> settings
+        else -> monitorMetrics[id]?.let { metric ->
+            val current = settings.streamMonitorMetrics
+            settings.copy(streamMonitorMetrics = metric.write(current, !metric.read(current)))
+        } ?: settings
     }
 
     private fun withValue(settings: VrSettings, id: VrMenuItemId, value: Float): VrSettings = when (id) {
@@ -443,6 +570,11 @@ object VrMenuModel {
         VrMenuItemId.CURVATURE -> settings.copy(curvature = value)
         VrMenuItemId.VERTICAL_OFFSET -> settings.copy(screenVerticalOffset = value)
         VrMenuItemId.IPD_SCALE -> settings.copy(ipdScale = value)
+        VrMenuItemId.EYE_WINDOW_SPACING -> settings.copy(eyeWindowSpacing = value)
+        VrMenuItemId.STREAM_MONITOR_OFFSET_X -> settings.copy(streamMonitorOffsetX = value)
+        VrMenuItemId.STREAM_MONITOR_OFFSET_Y -> settings.copy(streamMonitorOffsetY = value)
+        VrMenuItemId.STREAM_MONITOR_DEPTH_OFFSET -> settings.copy(streamMonitorDepthOffset = value)
+        VrMenuItemId.STREAM_MONITOR_SCALE -> settings.copy(streamMonitorScale = value)
         VrMenuItemId.ZOOM_SCALE -> settings.copy(zoomScale = value)
         VrMenuItemId.HEAD_SENSITIVITY -> settings.copy(headTrackingSensitivity = value)
         VrMenuItemId.GAMEPAD_DEAD_ZONE -> settings.copy(gamepadDeadZone = value)

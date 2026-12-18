@@ -5463,6 +5463,7 @@ class NativeStreamClient(
 
     private fun KeyEvent.isHardwareKeyboardSource(): Boolean =
         !isControllerInputDevice() &&
+            deviceId != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD &&
             ((source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD ||
                 InputDevice.getDevice(deviceId)?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC)
 

@@ -71,22 +71,24 @@ class VrSpatialMeshTest {
         val keys = meshes(window.copy(keyboard = keyboard), VrContent.GAME_UI).single()
         assertTrue(keys.triangles)
         val rows = VrKeyboardLayout().rows
+        val cells = rows.map(::vrKeyboardCells)
         val verticesPerKey = 8 * 3 // One triangle per edge of the octagonal keycap.
         assertEquals(rows.sumOf { it.size } * verticesPerKey * 3, keys.positions.size)
         var start = 0
         var previousBottom = Float.POSITIVE_INFINITY
-        for (row in rows) {
+        for ((rowIndex, row) in rows.withIndex()) {
             var previousRight = Float.NEGATIVE_INFINITY
             var bottom = Float.POSITIVE_INFINITY
-            for (label in row) {
+            for ((column, key) in row.withIndex()) {
                 val vertices = start until start + verticesPerKey * 3 step 3
                 val p = keys.positions
                 val left = vertices.minOf { p[it] }
                 val right = vertices.maxOf { p[it] }
                 val top = vertices.maxOf { p[it + 1] }
                 val base = vertices.minOf { p[it + 1] }
-                assertTrue(label, previousRight < left && left < right)
-                assertTrue(label, previousBottom > top && top > base)
+                assertTrue(key.id, previousRight < left && left < right)
+                assertTrue(key.id, previousBottom > top && top > base)
+                assertTrue(key.id, cells[rowIndex][column].right > cells[rowIndex][column].left)
                 previousRight = right
                 bottom = minOf(bottom, base)
                 start += verticesPerKey * 3

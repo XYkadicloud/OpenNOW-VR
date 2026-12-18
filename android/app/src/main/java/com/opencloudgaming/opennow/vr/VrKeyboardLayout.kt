@@ -1,45 +1,84 @@
 package com.opencloudgaming.opennow.vr
 
 import android.view.KeyEvent
-import com.opencloudgaming.opennow.keyboardButtonOption
 
 internal data class VrFunctionKey(val label: String, val keyCode: Int, val modifier: Int? = null)
 
-internal fun toggleVrKeyboardModifier(modifiers: Set<Int>, keyCode: Int): Set<Int> {
-    if (keyCode !in setOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT)) {
-        return modifiers
+internal enum class VrKeyboardAction { BACKSPACE, SUBMIT, SPACE, CAPS_LOCK }
+
+private val VR_KEYBOARD_MODIFIERS = setOf(
+    KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
+    KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT,
+    KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT,
+    KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
+)
+
+/** One visible key and its actual Android keyboard identity. */
+internal data class VrKeyboardKey(
+    val id: String,
+    val label: String,
+    val shiftedLabel: String? = null,
+    val text: String? = null,
+    val shiftedText: String? = null,
+    val keyCode: Int? = null,
+    val modifier: Int? = null,
+    val action: VrKeyboardAction? = null,
+    val width: Float = 1f,
+    val gapBefore: Float = 0f,
+) {
+    fun displayLabel(shift: Boolean, capsLock: Boolean): String {
+        val shifted = if (text?.length == 1 && text[0].isLetter()) shift.xor(capsLock) else shift
+        return if (shifted) shiftedLabel ?: label else label
     }
+
+    fun textValue(shift: Boolean, capsLock: Boolean): String? {
+        val shifted = if (text?.length == 1 && text[0].isLetter()) shift.xor(capsLock) else shift
+        return if (shifted) shiftedText ?: text else text
+    }
+}
+
+internal data class VrKeyboardCell(val key: VrKeyboardKey, val left: Float, val right: Float) {
+    val center: Float get() = (left + right) * .5f
+}
+
+internal fun vrKeyboardCells(row: List<VrKeyboardKey>): List<VrKeyboardCell> {
+    var position = 0f
+    return row.map { key ->
+        position += key.gapBefore
+        val cell = VrKeyboardCell(key, position / VR_KEYBOARD_WIDTH, (position + key.width) / VR_KEYBOARD_WIDTH)
+        position += key.width
+        cell
+    }
+}
+
+internal const val VR_KEYBOARD_WIDTH = 18.5f
+
+internal fun toggleVrKeyboardModifier(modifiers: Set<Int>, keyCode: Int): Set<Int> {
+    if (keyCode !in VR_KEYBOARD_MODIFIERS) return modifiers
     return if (keyCode in modifiers) modifiers - keyCode else modifiers + keyCode
 }
 
 internal fun vrKeyboardMetaState(modifiers: Set<Int>): Int = buildSet {
     if (KeyEvent.KEYCODE_CTRL_LEFT in modifiers) add(KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+    if (KeyEvent.KEYCODE_CTRL_RIGHT in modifiers) add(KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_RIGHT_ON)
     if (KeyEvent.KEYCODE_ALT_LEFT in modifiers) add(KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON)
+    if (KeyEvent.KEYCODE_ALT_RIGHT in modifiers) add(KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON)
     if (KeyEvent.KEYCODE_SHIFT_LEFT in modifiers) add(KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+    if (KeyEvent.KEYCODE_SHIFT_RIGHT in modifiers) add(KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_RIGHT_ON)
+    if (KeyEvent.KEYCODE_META_LEFT in modifiers) add(KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON)
+    if (KeyEvent.KEYCODE_META_RIGHT in modifiers) add(KeyEvent.META_META_ON or KeyEvent.META_META_RIGHT_ON)
 }.fold(0, Int::or)
 
-/** Immutable, controller-navigable grid. Never contains the input field's actual text. */
+/** A stable 87-key PC grid shared by the Compose texture and the 3D keycap mesh. */
 internal data class VrKeyboardLayout(
-    val row: Int = 1,
-    val column: Int = 0,
+    val row: Int = 2,
+    val column: Int = 1,
     val shift: Boolean = false,
-    val symbols: Boolean = false,
+    val capsLock: Boolean = false,
     val stream: Boolean = false,
-    val functions: Boolean = false,
 ) {
-    val rows: List<List<String>>
-        get() = when {
-            stream && functions -> functionRows
-            stream && symbols -> streamPunctuation
-            stream && shift -> streamUpper
-            stream -> streamLower
-            symbols -> punctuation
-            shift -> upper
-            else -> lower
-        }
-    val selected: String get() = rows[row][column]
-    val functionKey: VrFunctionKey?
-        get() = if (stream && functions) controls.getOrNull(row)?.get(column) else null
+    val rows: List<List<VrKeyboardKey>> get() = KEY_ROWS
+    val selected: VrKeyboardKey get() = rows[row][column]
 
     fun move(key: Int): VrKeyboardLayout {
         val nextRow = when (key) {
@@ -51,77 +90,107 @@ internal data class VrKeyboardLayout(
         val nextColumn = when (key) {
             VrKeys.DPAD_LEFT -> (column + count - 1) % count
             VrKeys.DPAD_RIGHT -> (column + 1) % count
-            else -> (column + 0.5f).times(count).div(rows[row].size).toInt().coerceIn(0, count - 1)
+            else -> {
+                val center = vrKeyboardCells(rows[row])[column].center
+                val cells = vrKeyboardCells(rows[nextRow])
+                cells.indices.minBy { index -> kotlin.math.abs(cells[index].center - center) }
+            }
         }
         return copy(row = nextRow, column = nextColumn)
     }
 
-    fun togglePage() = if (!stream) copy(symbols = !symbols) else when {
-        functions -> copy(row = 1, column = 0, symbols = true, functions = false)
-        symbols -> copy(row = 1, column = 0, symbols = false, functions = true)
-        else -> copy(row = 1, column = 0, symbols = true, functions = false)
-    }
-    fun toggleCase() = copy(shift = !shift, symbols = false, functions = false)
-
-    // Land on Tab immediately. A second shoulder press restores the previous typing page.
-    fun toggleFunctions() = if (stream) copy(row = 1, column = 0, functions = !functions) else this
+    fun toggleCase() = copy(capsLock = !capsLock)
 
     companion object {
-        const val CASE = "Aa"
-        const val PAGE = "#+="
-        const val LETTERS = "ABC"
-        const val FUNCTIONS = "功能"
-        const val SPACE = "空格"
-        const val ERASE = "删除"
-        const val SUBMIT = "确认"
-        private fun grid(lines: List<String>, toggle: String) = lines.map { line ->
-            line.map(Char::toString)
-        } + listOf(listOf(CASE, toggle, SPACE, ERASE, SUBMIT))
-        private val letters = listOf("1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm.-_")
-        private val lower = grid(letters, PAGE)
-        private val upper = grid(letters.map { it.uppercase() }, PAGE)
-        private val punctuation = grid(
-            listOf("1234567890", "!@#\$%^&*()", "+=/:;,?\"'~", "[]{}<>\\|`-"),
-            LETTERS,
+        const val SPACE = "Space"
+        const val ERASE = "⌫"
+        const val SUBMIT = "Enter"
+
+        private fun function(id: String, label: String, keyCode: Int, modifier: Int? = null) =
+            VrKeyboardKey(id = id, label = label, keyCode = keyCode, modifier = modifier)
+
+        private fun letter(char: Char) = VrKeyboardKey(
+            id = "letter_$char", label = char.toString(), shiftedLabel = char.uppercaseChar().toString(),
+            text = char.toString(), shiftedText = char.uppercaseChar().toString(),
+            keyCode = KeyEvent.KEYCODE_A + char.code - 'a'.code,
         )
 
-        // Keep the same keycap counts as the 3D mesh. Y / Triangle still toggles case.
-        private fun List<List<String>>.withFunctions() =
-            dropLast(1) + listOf(listOf(FUNCTIONS) + last().drop(1))
-        private val streamLower = lower.withFunctions()
-        private val streamUpper = upper.withFunctions()
-        private val streamPunctuation = punctuation.withFunctions()
+        private fun printable(
+            id: String,
+            label: String,
+            shiftedLabel: String,
+            keyCode: Int,
+        ) = VrKeyboardKey(
+            id = id, label = label, shiftedLabel = shiftedLabel, text = label,
+            shiftedText = shiftedLabel, keyCode = keyCode,
+        )
 
-        private fun key(id: String, label: String? = null, modifier: Int? = null): VrFunctionKey {
-            val option = checkNotNull(keyboardButtonOption(id))
-            return VrFunctionKey(label ?: option.capLabel, checkNotNull(option.keyCode), modifier)
-        }
+        private fun actionKey(id: String, label: String, action: VrKeyboardAction, keyCode: Int) =
+            VrKeyboardKey(id = id, label = label, keyCode = keyCode, action = action)
 
-        private val controls by lazy {
+        private val KEY_ROWS = listOf(
             listOf(
-                (1..10).map { key("function_f$it") },
-                listOf(
-                    key("tab", "Tab"), key("escape", "Esc"), key("function_f11"), key("function_f12"),
-                    key("insert", "Ins"), key("delete", "Del"), key("home", "Home"), key("arrow_up"),
-                    key("end", "End"), key("page_up", "PgUp"),
-                ),
-                listOf(
-                    key("ctrl_left", "Ctrl"), key("alt_left", "Alt"), key("shift_left", "Shift"),
-                    key("caps_lock", "Caps"), key("print_screen", "PrtSc"), key("menu", "Menu"),
-                    key("arrow_left"), key("arrow_down"), key("arrow_right"), key("page_down", "PgDn"),
-                ),
-                "acvxzys".map {
-                    key("letter_$it", "Ctrl+${it.uppercaseChar()}", KeyEvent.KEYCODE_CTRL_LEFT)
-                } + listOf(
-                    key("tab", "Ctrl+Tab", KeyEvent.KEYCODE_CTRL_LEFT),
-                    key("tab", "Alt+Tab", KeyEvent.KEYCODE_ALT_LEFT),
-                    key("tab", "Shift+Tab", KeyEvent.KEYCODE_SHIFT_LEFT),
-                ),
-            )
-        }
-        private val functionRows by lazy {
-            controls.map { row -> row.map { it.label } } +
-                listOf(listOf(LETTERS, PAGE, SPACE, ERASE, SUBMIT))
-        }
+                function("escape", "Esc", KeyEvent.KEYCODE_ESCAPE),
+                *(1..12).map {
+                    function("function_f$it", "F$it", KeyEvent.KEYCODE_F1 + it - 1)
+                        .copy(gapBefore = when (it) { 1 -> 1f; 5, 9 -> .5f; else -> 0f })
+                }.toTypedArray(),
+                function("print_screen", "PrtSc", KeyEvent.KEYCODE_SYSRQ).copy(gapBefore = .5f),
+                function("scroll_lock", "Scroll", KeyEvent.KEYCODE_SCROLL_LOCK),
+                function("pause", "Pause", KeyEvent.KEYCODE_BREAK),
+            ),
+            listOf(
+                printable("grave", "`", "~", KeyEvent.KEYCODE_GRAVE),
+                *("1234567890".mapIndexed { index, c ->
+                    val keyCode = KeyEvent.KEYCODE_0 + if (c == '0') 0 else c - '0'
+                    printable("digit_$c", c.toString(), "!@#\$%^&*()"[index].toString(), keyCode)
+                }).toTypedArray(),
+                printable("minus", "-", "_", KeyEvent.KEYCODE_MINUS),
+                printable("equals", "=", "+", KeyEvent.KEYCODE_EQUALS),
+                actionKey("backspace", ERASE, VrKeyboardAction.BACKSPACE, KeyEvent.KEYCODE_DEL).copy(width = 2f),
+                function("insert", "Ins", KeyEvent.KEYCODE_INSERT).copy(gapBefore = .5f),
+                function("home", "Home", KeyEvent.KEYCODE_MOVE_HOME),
+                function("page_up", "PgUp", KeyEvent.KEYCODE_PAGE_UP),
+            ),
+            listOf(
+                function("tab", "Tab", KeyEvent.KEYCODE_TAB).copy(width = 1.5f),
+                *"qwertyuiop".map(::letter).toTypedArray(),
+                printable("left_bracket", "[", "{", KeyEvent.KEYCODE_LEFT_BRACKET),
+                printable("right_bracket", "]", "}", KeyEvent.KEYCODE_RIGHT_BRACKET),
+                printable("backslash", "\\", "|", KeyEvent.KEYCODE_BACKSLASH).copy(width = 1.5f),
+                function("delete", "Del", KeyEvent.KEYCODE_FORWARD_DEL).copy(gapBefore = .5f),
+                function("end", "End", KeyEvent.KEYCODE_MOVE_END),
+                function("page_down", "PgDn", KeyEvent.KEYCODE_PAGE_DOWN),
+            ),
+            listOf(
+                actionKey("caps_lock", "Caps", VrKeyboardAction.CAPS_LOCK, KeyEvent.KEYCODE_CAPS_LOCK).copy(width = 1.75f),
+                *"asdfghjkl".map(::letter).toTypedArray(),
+                printable("semicolon", ";", ":", KeyEvent.KEYCODE_SEMICOLON),
+                printable("apostrophe", "'", "\"", KeyEvent.KEYCODE_APOSTROPHE),
+                actionKey("enter", SUBMIT, VrKeyboardAction.SUBMIT, KeyEvent.KEYCODE_ENTER).copy(width = 2.25f),
+            ),
+            listOf(
+                function("shift_left", "Shift", KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT).copy(width = 2.25f),
+                *"zxcvbnm".map(::letter).toTypedArray(),
+                printable("comma", ",", "<", KeyEvent.KEYCODE_COMMA),
+                printable("period", ".", ">", KeyEvent.KEYCODE_PERIOD),
+                printable("slash", "/", "?", KeyEvent.KEYCODE_SLASH),
+                function("shift_right", "Shift", KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_SHIFT_RIGHT).copy(width = 2.75f),
+                function("arrow_up", "↑", KeyEvent.KEYCODE_DPAD_UP).copy(gapBefore = 1.5f),
+            ),
+            listOf(
+                function("ctrl_left", "Ctrl", KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_LEFT).copy(width = 1.25f),
+                function("meta_left", "Win", KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_LEFT).copy(width = 1.25f),
+                function("alt_left", "Alt", KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_LEFT).copy(width = 1.25f),
+                actionKey("space", SPACE, VrKeyboardAction.SPACE, KeyEvent.KEYCODE_SPACE).copy(width = 6.25f),
+                function("alt_right", "AltGr", KeyEvent.KEYCODE_ALT_RIGHT, KeyEvent.KEYCODE_ALT_RIGHT).copy(width = 1.25f),
+                function("meta_right", "Win", KeyEvent.KEYCODE_META_RIGHT, KeyEvent.KEYCODE_META_RIGHT).copy(width = 1.25f),
+                function("menu", "Menu", KeyEvent.KEYCODE_MENU).copy(width = 1.25f),
+                function("ctrl_right", "Ctrl", KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_CTRL_RIGHT).copy(width = 1.25f),
+                function("arrow_left", "←", KeyEvent.KEYCODE_DPAD_LEFT).copy(gapBefore = .5f),
+                function("arrow_down", "↓", KeyEvent.KEYCODE_DPAD_DOWN),
+                function("arrow_right", "→", KeyEvent.KEYCODE_DPAD_RIGHT),
+            ),
+        )
     }
 }

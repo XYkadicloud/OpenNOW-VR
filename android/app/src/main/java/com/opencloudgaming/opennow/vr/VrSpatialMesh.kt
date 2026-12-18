@@ -9,6 +9,7 @@ internal object VrSpatialMesh {
     private const val SEGMENTS = 24
     private const val CORNER_STEPS = 10
     private val keys = VrKeyboardLayout().rows
+    private val keyCells = keys.map(::vrKeyboardCells)
 
     fun build(source: VrPlane): VrPlane {
         if (source.bend <= 0f && source.cornerHeight <= 0f) return source
@@ -54,11 +55,12 @@ internal object VrSpatialMesh {
             // environment remains visible even on devices with opaque Activity buffers.
             val xs = floatArrayOf(-.85f, -.98f, -.98f, -.85f, .85f, .98f, .98f, .85f)
             val ys = floatArrayOf(-1f, -.78f, .78f, 1f, 1f, .78f, -.78f, -1f)
-            keys.forEachIndexed { row, cells ->
-                val cy = (row + .5f) / keys.size
-                cells.indices.forEach { col ->
-                    val cx = (col + .5f) / cells.size
-                    fun corner(i: Int) = vertex(cx + xs[i] * .46f / cells.size, cy + ys[i] * .445f / keys.size)
+            keyCells.forEachIndexed { row, cells ->
+                val cy = (row + .5f) / keyCells.size
+                cells.forEach { cell ->
+                    val cx = cell.center
+                    val halfWidth = (cell.right - cell.left) * .5f
+                    fun corner(i: Int) = vertex(cx + xs[i] * halfWidth * .92f, cy + ys[i] * .445f / keyCells.size)
                     for (i in xs.indices) {
                         vertex(cx, cy)
                         corner(i)

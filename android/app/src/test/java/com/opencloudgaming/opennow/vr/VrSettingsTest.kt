@@ -12,6 +12,25 @@ class VrSettingsTest {
         assertTrue(enabled.copy(screenScale = 2f).sanitized().showStreamMonitor)
     }
 
+    @Test
+    fun streamMonitorSettingsDefaultOffAndClampGeometryValues() {
+        assertEquals(VrStreamMonitorDisplay.OFF, VrSettings.DEFAULT.streamMonitorDisplay)
+        assertEquals(VrStreamMonitorPosition.TOP, VrSettings.DEFAULT.streamMonitorPosition)
+        val settings = VrSettings(
+            streamMonitorOffsetX = 99f,
+            streamMonitorOffsetY = -99f,
+            streamMonitorDepthOffset = 99f,
+            streamMonitorScale = 99f,
+            streamMonitorMetrics = VrStreamMonitorMetrics(fps = false, battery = false),
+        ).sanitized()
+        assertEquals(VrRanges.STREAM_MONITOR_OFFSET_MAX, settings.streamMonitorOffsetX, 0f)
+        assertEquals(VrRanges.STREAM_MONITOR_OFFSET_MIN, settings.streamMonitorOffsetY, 0f)
+        assertEquals(VrRanges.STREAM_MONITOR_DEPTH_MAX, settings.streamMonitorDepthOffset, 0f)
+        assertEquals(VrRanges.STREAM_MONITOR_SCALE_MAX, settings.streamMonitorScale, 0f)
+        assertEquals(false, settings.streamMonitorMetrics.fps)
+        assertEquals(false, settings.streamMonitorMetrics.battery)
+    }
+
 
     @Test
     fun defaultsAreInsideEveryDeclaredRange() {

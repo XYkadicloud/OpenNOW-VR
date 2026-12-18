@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -106,6 +107,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import com.opencloudgaming.opennow.vr.LocalVrKeyboardInset
 import com.opencloudgaming.opennow.vr.VrContent
+import com.opencloudgaming.opennow.vr.VrStreamMonitorDisplay
+import com.opencloudgaming.opennow.vr.VrStreamMonitorPosition
 import com.opencloudgaming.opennow.vr.VrSession
 import com.opencloudgaming.opennow.vr.vrControlsBounds
 import kotlinx.coroutines.Dispatchers
@@ -176,10 +179,13 @@ internal fun StreamScreen(
     var streamGuideStep by remember(session?.sessionId) { mutableStateOf(StreamGuideStep.OpenControls) }
     val vrPreferences by VrSession.settings.collectAsStateWithLifecycle()
     var phoneStats by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
-    var monitor by remember(session?.sessionId, vrPreferences.showStreamMonitor) {
-        mutableStateOf(vrPreferences.showStreamMonitor)
+    var monitor by remember(session?.sessionId, vrPreferences.showStreamMonitor, vrPreferences.streamMonitorDisplay) {
+        mutableStateOf(vrPreferences.showStreamMonitor &&
+            vrPreferences.streamMonitorDisplay != VrStreamMonitorDisplay.OFF)
     }
-    val statsVisible = if (inVr) monitor else phoneStats
+    val statsVisible = if (inVr) {
+        monitor && vrPreferences.streamMonitorDisplay != VrStreamMonitorDisplay.OFF
+    } else phoneStats
     val touchControlsShortcutEnabled = StreamStatusItem.TouchControls.enabledIn(state.settings)
     var touchControlsHidden by remember(session?.sessionId, statsVisible, touchControlsShortcutEnabled) { mutableStateOf(false) }
     var streamStats by remember { mutableStateOf(StreamRuntimeStats()) }
@@ -384,7 +390,15 @@ internal fun StreamScreen(
         val next = !statsVisible
         if (inVr) {
             monitor = next
-            if (persist) VrSession.updateSettings(VrSession.settings.value.copy(showStreamMonitor = next))
+            if (persist) {
+                val current = VrSession.settings.value
+                VrSession.updateSettings(current.copy(
+                    showStreamMonitor = next,
+                    streamMonitorDisplay = if (next && current.streamMonitorDisplay == VrStreamMonitorDisplay.OFF) {
+                        VrStreamMonitorDisplay.COMPACT
+                    } else current.streamMonitorDisplay,
+                ))
+            }
         } else {
             phoneStats = next
             if (persist) viewModel.updateSettings(state.settings.copy(showStatsOnLaunch = next))
@@ -1050,9 +1064,12 @@ internal fun StreamScreen(
                 VrStreamStatsPanel(
                     stats = streamStats,
                     targetFps = launchStreamSettings.fps,
-                    style = state.settings.streamStatsStyle,
+                    style = if (vrPreferences.streamMonitorDisplay == VrStreamMonitorDisplay.DETAILED) {
+                        StreamStatsStyle.Detailed
+                    } else StreamStatsStyle.Compact,
+                    monitorMetrics = vrPreferences.streamMonitorMetrics,
                     modifier = Modifier.align(
-                        if (state.settings.streamStatsStyle == StreamStatsStyle.Compact) Alignment.TopCenter
+                        if (vrPreferences.streamMonitorPosition == VrStreamMonitorPosition.TOP) Alignment.TopCenter
                         else Alignment.CenterEnd,
                     ).zIndex(2f),
                 )
@@ -1624,6 +1641,10 @@ internal fun StreamScreen(
                         inVr = inVr,
                         modifier = if (inVr) Modifier.widthIn(max = 620.dp).vrControlsBounds() else Modifier,
                         value = keyboardValue,
+                        onRemoteKey = {
+                            keyboardValue = TextFieldValue()
+                            keyboardSyncedText = null
+                        },
                         clearConfirmationEnabled = !state.settings.streamKeyboardClearConfirmationDisabled,
                         onValueChange = { next ->
                             if (next.text.length <= MAX_STREAM_KEYBOARD_TEXT_LENGTH) {
@@ -1800,10 +1821,23 @@ internal fun Modifier.vrStreamGamepadFocus(enabled: Boolean): Modifier {
     if (!enabled) return this
     val content by VrSession.content.collectAsStateWithLifecycle()
     val menu by VrSession.menuOpen.collectAsStateWithLifecycle()
-    if (menu || content != VrContent.GAME || !LocalWindowInfo.current.isWindowFocused) return this
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    if (menu || content != VrContent.GAME || !windowFocused) return this
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { requestFocusWithRetry(focus, initialDelayMs = 0) }
-    return focusRequester(focus).focusable()
+    var hasGameFocus by remember(focus) { mutableStateOf(false) }
+    LaunchedEffect(focus, hasGameFocus) {
+        if (hasGameFocus) return@LaunchedEffect
+        // VR entry changes orientation and raises a SurfaceView above Compose. A one-shot request
+        // can run before the game container is attached to the focused window. Retry while this
+        // container owns gameplay, then stop as soon as it or one of its children has focus.
+        while (true) {
+            runCatching { focus.requestFocus() }
+            delay(160L)
+        }
+    }
+    return focusRequester(focus)
+        .onFocusChanged { hasGameFocus = it.isFocused || it.hasFocus }
+        .focusable()
 }
 
 @Composable

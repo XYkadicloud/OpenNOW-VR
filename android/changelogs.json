@@ -1,4 +1,13 @@
 {
+  "224": {
+    "version": "2.6.8",
+    "notes": [
+      "Move left and right VR eye windows independently from the existing IPD camera adjustment",
+      "Use a complete PC keyboard layout in the VR stream keyboard with gamepad navigation",
+      "Add configurable floating compact and detailed VR performance panels",
+      "Improve stream mouse routing and controller focus and Start input in VR"
+    ]
+  },
   "223": {
     "version": "2.6.7",
     "notes": [

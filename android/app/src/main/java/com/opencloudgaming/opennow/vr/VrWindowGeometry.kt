@@ -54,6 +54,9 @@ internal object VrWindowGeometry {
     private const val COMPACT_STATS_ASPECT = COMPACT_STATS_WIDTH.toFloat() / COMPACT_STATS_HEIGHT
     private const val STATS_ASPECT = STATS_WIDTH.toFloat() / STATS_HEIGHT
 
+    fun statsAspect(compact: Boolean): Float =
+        if (compact) COMPACT_STATS_ASPECT else STATS_ASPECT
+
     fun build(layout: VrWindowLayout, content: VrContent): List<VrPlane> {
         if (layout.width < 2 || layout.height < 2) return emptyList()
         val full = VrCrop(0, 0, layout.width, layout.height)
@@ -165,6 +168,71 @@ internal object VrWindowGeometry {
         out[12] = centerX
         out[13] = centerY + halfHeight + panelHeight * .62f
         out[14] = -depth + .025f
+    }
+
+    /**
+     * Place the VR stream monitor relative to the stream screen.
+     *
+     * The source panel's aspect ratio comes from its captured Compose bounds. Depth offset moves
+     * the panel along the viewer's forward axis, while offsets move its center in world metres.
+     * The compact bar is height-limited when placed on the right so its wide source aspect cannot
+     * consume the whole field of view.
+     */
+    fun placeStreamMonitor(
+        out: FloatArray,
+        position: VrStreamMonitorPosition,
+        compact: Boolean,
+        edgeX: Float,
+        edgeDepth: Float,
+        centerX: Float,
+        depth: Float,
+        centerY: Float,
+        halfHeight: Float,
+        aspect: Float,
+        scale: Float,
+        offsetX: Float,
+        offsetY: Float,
+        depthOffset: Float,
+    ) {
+        val safeAspect = aspect.coerceIn(.2f, 8f)
+        val safeScale = scale.coerceIn(VrRanges.STREAM_MONITOR_SCALE_MIN, VrRanges.STREAM_MONITOR_SCALE_MAX)
+        when (position) {
+            VrStreamMonitorPosition.TOP -> {
+                val panelDepth = (depth - .025f + depthOffset).coerceIn(.5f, 8f)
+                val baseHeight = (if (compact) {
+                    minOf(halfHeight * .28f, panelDepth * .16f)
+                } else {
+                    minOf(halfHeight * .58f, panelDepth * .40f)
+                }).coerceAtLeast(.04f)
+                val panelHeight = baseHeight * safeScale
+                VrMatrix4.identityInto(out)
+                out[0] = panelHeight
+                out[5] = panelHeight
+                out[10] = 1f
+                out[12] = centerX + offsetX
+                out[13] = centerY + halfHeight + panelHeight * .62f + offsetY
+                out[14] = -panelDepth
+            }
+            VrStreamMonitorPosition.RIGHT -> {
+                val baselineRange = hypot(edgeX, edgeDepth).coerceAtLeast(.1f)
+                val panelDepth = (baselineRange + depthOffset).coerceIn(.5f, 8f)
+                val heightLimit = if (compact) .52f * baselineRange / safeAspect else .52f * baselineRange
+                val panelHeight = minOf(2f * halfHeight * .92f, heightLimit) * safeScale
+                val gap = (.12f * panelHeight / panelDepth).coerceIn(.018f, .06f)
+                val yaw = atan2(edgeX, edgeDepth) +
+                    atan(.5f * safeAspect * panelHeight / panelDepth) + gap
+                val c = cos(yaw)
+                val s = sin(yaw)
+                VrMatrix4.identityInto(out)
+                out[0] = c * panelHeight
+                out[2] = s * panelHeight
+                out[5] = panelHeight
+                out[8] = -s * panelDepth
+                out[10] = c * panelDepth
+                out[12] = centerX + offsetX
+                out[13] = centerY + offsetY
+            }
+        }
     }
 
     /** Center the crop within this eye, including the odd pixel on odd-width displays. */

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.opencloudgaming.opennow.vr.LocalVrFrames
 import com.opencloudgaming.opennow.vr.VrFrames
+import com.opencloudgaming.opennow.vr.VrStreamMonitorMetrics
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -42,6 +43,47 @@ class VrStreamStatsPanelInstrumentedTest {
         for (value in listOf("90", "23 ms", "24.5 Mbps")) compose.onNodeWithText(value).assertIsDisplayed()
         compose.onAllNodes(isFocusable() or hasClickAction()).assertCountEquals(0)
         compose.runOnIdle { assertTrue(frames.statsVisible) }
+    }
+
+    @Test fun compactPanelDisplaysOnlySelectedReadings() {
+        compose.setContent {
+            VrStreamStatsPanel(
+                stats = StreamRuntimeStats(fps = 90, pingMs = 23, bitrateKbps = 24_500),
+                targetFps = 120,
+                style = StreamStatsStyle.Compact,
+                monitorMetrics = VrStreamMonitorMetrics(
+                    fps = false, latency = true, bitrate = false, battery = false,
+                ),
+            )
+        }
+        compose.onNodeWithText("延迟").assertIsDisplayed()
+        compose.onNodeWithText("23 ms").assertIsDisplayed()
+        for (hidden in listOf("FPS", "90", "码率", "24.5 Mbps", "电量")) {
+            compose.onNodeWithText(hidden, substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test fun detailedPanelHidesUnselectedMetricsAndKeepsSelectedCodec() {
+        compose.setContent {
+            VrStreamStatsPanel(
+                stats = StreamRuntimeStats(
+                    resolution = "2560x1440", codec = "H265", fps = 90, pingMs = 31,
+                    jitterMs = 2.6, decodeMs = 7.1,
+                ),
+                targetFps = 120,
+                style = StreamStatsStyle.Detailed,
+                monitorMetrics = VrStreamMonitorMetrics(
+                    fps = false, latency = false, bitrate = false, battery = false,
+                    resolution = true, codec = true, jitter = false, packetLoss = false,
+                    gameFps = false, receivedDecodedFps = false, decodeTime = false,
+                ),
+            )
+        }
+        compose.onNodeWithText("H265").assertIsDisplayed()
+        compose.onNodeWithText("2560×1440").assertIsDisplayed()
+        for (hidden in listOf("串流帧率", "往返延迟", "网络抖动", "解码耗时")) {
+            compose.onNodeWithText(hidden).assertDoesNotExist()
+        }
     }
 
     @Test fun displaysReceivedSamplesWithoutOwningFocusAndReleasesCropWhenHidden() {

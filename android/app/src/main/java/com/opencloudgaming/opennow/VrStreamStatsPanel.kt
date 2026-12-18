@@ -43,6 +43,7 @@ import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_RADIUS
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.STATS_WIDTH
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.COMPACT_STATS_WIDTH
 import com.opencloudgaming.opennow.vr.VrWindowGeometry.COMPACT_STATS_HEIGHT
+import com.opencloudgaming.opennow.vr.VrStreamMonitorMetrics
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -57,12 +58,13 @@ internal fun VrStreamStatsPanel(
     targetFps: Int,
     modifier: Modifier = Modifier,
     style: StreamStatsStyle = StreamStatsStyle.Detailed,
+    monitorMetrics: VrStreamMonitorMetrics = VrStreamMonitorMetrics(),
 ) {
     val compact = style == StreamStatsStyle.Compact
     val context = LocalContext.current.applicationContext
     var battery by remember(context) { mutableStateOf(AndroidBatteryStatus(null, false)) }
-    LaunchedEffect(context, compact) {
-        if (compact) while (true) {
+    LaunchedEffect(context, monitorMetrics.battery) {
+        if (monitorMetrics.battery) while (true) {
             battery = withContext(Dispatchers.IO) { AndroidRuntimeDiagnostics.batteryStatus(context) }
             delay(8_000L)
         }
@@ -82,19 +84,26 @@ internal fun VrStreamStatsPanel(
             val shape = RoundedCornerShape(STATS_RADIUS.dp)
             val gradient = Brush.verticalGradient(listOf(Color(0xFF163047), Color(0xFF0A1524)))
             if (compact) {
+                val readings = buildList {
+                    if (monitorMetrics.fps) add("FPS" to (stats.fps?.takeIf { it >= 0 }?.let { "$it" } ?: MISSING))
+                    if (monitorMetrics.latency) add("延迟" to (stats.pingMs?.takeIf { it >= 0 }?.let { "$it ms" } ?: MISSING))
+                    if (monitorMetrics.bitrate) add("码率" to (stats.bitrateKbps?.takeIf { it >= 0 }?.let(::formatRuntimeBitrate) ?: MISSING))
+                    if (monitorMetrics.battery) add("电量" to (battery.percent?.let { "$it%" } ?: MISSING))
+                }
                 Row(
                     modifier = Modifier.fillMaxSize().background(gradient, RoundedCornerShape(18.dp))
                         .border(1.dp, VrAccent.copy(alpha = .48f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 18.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (readings.size > 2) 8.dp else 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.weight(1f)) { CompactMetric("FPS", stats.fps?.let { "$it" } ?: MISSING) }
-                    Box(Modifier.weight(1f)) { CompactMetric("延迟", stats.pingMs?.let { "$it ms" } ?: MISSING) }
-                    Box(Modifier.weight(1f)) { CompactMetric("码率", stats.bitrateKbps?.let(::formatRuntimeBitrate) ?: MISSING) }
-                    Box(Modifier.weight(1f)) {
-                        CompactMetric("电量", battery.percent?.let { "$it%" } ?: MISSING,
-                            if (battery.charging) "充电中" else null)
+                    if (readings.isEmpty()) {
+                        Text("未选择监控项目", Modifier.weight(1f), color = SpaceMuted,
+                            fontSize = 14.sp, maxLines = 1)
+                    } else readings.forEach { (label, value) ->
+                        Box(Modifier.weight(1f)) {
+                            CompactMetric(label, value, if (label == "电量" && battery.charging) "充电中" else null)
+                        }
                     }
                 }
             } else Column(
@@ -106,38 +115,52 @@ internal fun VrStreamStatsPanel(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("串流信息", Modifier.weight(1f), color = VrAccent, fontWeight = FontWeight.Bold,
                         fontSize = 18.sp, lineHeight = 24.sp, maxLines = 1)
-                    Text(stats.codec?.trim()?.takeIf { it.isNotEmpty() } ?: MISSING,
+                    if (monitorMetrics.codec) Text(stats.codec?.trim()?.takeIf { it.isNotEmpty() } ?: MISSING,
                         Modifier.widthIn(max = 112.dp).background(VrAccent.copy(.12f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                         color = VrAccent, style = OpenNowNumericStyle, fontWeight = FontWeight.Bold,
                         fontSize = 16.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                val resolution = stats.resolution?.takeIf { it.isNotBlank() }
-                    ?.let(::formatRuntimeResolution)?.replace('x', '×')
-                Text(resolution ?: MISSING, color = SpaceWhite, style = OpenNowNumericStyle,
-                    fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                if (monitorMetrics.resolution) {
+                    val resolution = stats.resolution?.takeIf { it.isNotBlank() }
+                        ?.let(::formatRuntimeResolution)?.replace('x', '×')
+                    Text(resolution ?: MISSING, color = SpaceWhite, style = OpenNowNumericStyle,
+                        fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
                 val fps = stats.fps?.takeIf { it >= 0 }
                 val ping = stats.pingMs?.takeIf { it >= 0 }
-                Row(Modifier.fillMaxWidth()) {
-                    Highlight("串流帧率", fps?.let { "$it FPS" }, fps?.let {
+                val showFps = monitorMetrics.fps
+                val showLatency = monitorMetrics.latency
+                if (showFps || showLatency) Row(Modifier.fillMaxWidth()) {
+                    if (showFps) Highlight("串流帧率", fps?.let { "$it FPS" }, fps?.let {
                         StreamQuality.frameRate(it.toDouble(), targetFps)
                     }, Modifier.weight(1f))
-                    Highlight("往返延迟", ping?.let { "$it ms" }, ping?.let(StreamQuality::latency),
+                    if (showLatency) Highlight("往返延迟", ping?.let { "$it ms" }, ping?.let(StreamQuality::latency),
                         Modifier.weight(1f))
                 }
-                Rule()
-                Metric("接收码率", stats.bitrateKbps?.takeIf { it >= 0 }?.let(::formatRuntimeBitrate))
-                Metric("网络抖动", stats.jitterMs.reading("%.1f ms"), stats.jitterMs?.let(StreamQuality::jitter))
-                Metric("丢包率", stats.packetLossPct.reading("%.2f%%"), stats.packetLossPct?.let(StreamQuality::packetLoss))
-                Rule()
-                Metric("游戏帧率", stats.gameFps?.takeIf { it >= 0 }?.let { "$it FPS" })
-                val received = stats.receivedFps?.takeIf { it >= 0 }
-                val decoded = stats.decodedFps?.takeIf { it >= 0 }
-                Metric("接收 / 解码", if (received == null && decoded == null) null else
-                    "${received ?: MISSING} / ${decoded ?: MISSING} FPS")
-                Metric("解码耗时", stats.decodeMs.reading("%.1f ms"), stats.decodeMs?.let {
+                val detailCount = listOf(monitorMetrics.bitrate, monitorMetrics.jitter,
+                    monitorMetrics.packetLoss, monitorMetrics.gameFps, monitorMetrics.receivedDecodedFps,
+                    monitorMetrics.decodeTime, monitorMetrics.battery).count { it }
+                if (detailCount > 0) Rule()
+                if (monitorMetrics.bitrate) Metric("接收码率", stats.bitrateKbps?.takeIf { it >= 0 }?.let(::formatRuntimeBitrate))
+                if (monitorMetrics.jitter) Metric("网络抖动", stats.jitterMs.reading("%.1f ms"), stats.jitterMs?.let(StreamQuality::jitter))
+                if (monitorMetrics.packetLoss) Metric("丢包率", stats.packetLossPct.reading("%.2f%%"), stats.packetLossPct?.let(StreamQuality::packetLoss))
+                if (monitorMetrics.gameFps) Metric("游戏帧率", stats.gameFps?.takeIf { it >= 0 }?.let { "$it FPS" })
+                if (monitorMetrics.receivedDecodedFps) {
+                    val received = stats.receivedFps?.takeIf { it >= 0 }
+                    val decoded = stats.decodedFps?.takeIf { it >= 0 }
+                    Metric("接收 / 解码", if (received == null && decoded == null) null else
+                        (received ?: MISSING).toString() + " / " + (decoded ?: MISSING) + " FPS")
+                }
+                if (monitorMetrics.decodeTime) Metric("解码耗时", stats.decodeMs.reading("%.1f ms"), stats.decodeMs?.let {
                     StreamQuality.decode(it, targetFps, fps?.toDouble())
                 })
+                if (monitorMetrics.battery) Metric("电量", battery.percent?.let {
+                    if (battery.charging) "$it% · 充电中" else "$it%"
+                })
+                if (!showFps && !showLatency && detailCount == 0 && !monitorMetrics.codec && !monitorMetrics.resolution) {
+                    Text("未选择监控项目", color = SpaceMuted, fontSize = 14.sp)
+                }
             }
         }
     }

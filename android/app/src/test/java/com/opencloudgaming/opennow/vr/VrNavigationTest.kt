@@ -215,16 +215,15 @@ class VrNavigationTest {
         assertFalse(move(Float.NaN, .4f))
     }
 
-    @Test fun keyboardNavigationStaysInBoundsIncludingShortActionRow() {
-        for (page in listOf(VrKeyboardLayout(), VrKeyboardLayout(shift = true), VrKeyboardLayout(symbols = true))) {
+    @Test fun keyboardNavigationStaysInBoundsAcrossUnequalPcRows() {
+        for (page in listOf(VrKeyboardLayout(), VrKeyboardLayout(shift = true), VrKeyboardLayout(capsLock = true))) {
             page.rows.forEachIndexed { y, row ->
                 row.indices.forEach { x ->
                     val here = page.copy(row = y, column = x)
                     assertEquals(here, here.move(VrKeys.DPAD_RIGHT).move(VrKeys.DPAD_LEFT))
-                    assertTrue(here.move(VrKeys.DPAD_UP).selected.isNotBlank())
-                    assertTrue(here.move(VrKeys.DPAD_DOWN).selected.isNotBlank())
-                    assertTrue(here.togglePage().selected.isNotBlank())
-                    assertTrue(here.toggleCase().selected.isNotBlank())
+                    assertTrue(here.move(VrKeys.DPAD_UP).selected.label.isNotBlank())
+                    assertTrue(here.move(VrKeys.DPAD_DOWN).selected.label.isNotBlank())
+                    assertEquals(here.capsLock.not(), here.toggleCase().capsLock)
                 }
             }
         }
@@ -232,27 +231,48 @@ class VrNavigationTest {
 
     @Test fun keyboardIncludesPrintableAsciiAndEditingActions() {
         val grid = VrKeyboardLayout()
-        val labels = (grid.rows + grid.toggleCase().rows + grid.togglePage().rows).flatten().toSet()
-        for (c in '!'..'~') assertTrue("Missing $c", c.toString() in labels)
-        assertTrue(VrKeyboardLayout.ERASE in labels)
-        assertTrue(VrKeyboardLayout.SUBMIT in labels)
-        assertTrue(VrKeyboardLayout.SPACE in labels)
+        val printable = grid.rows.flatten().flatMap { listOfNotNull(it.text, it.shiftedText) }.toSet() + " "
+        for (c in '!'..'~') assertTrue("Missing $c", c.toString() in printable)
+        assertEquals(VrKeyboardAction.BACKSPACE, grid.rows.flatten().single { it.id == "backspace" }.action)
+        assertEquals(VrKeyboardAction.SUBMIT, grid.rows.flatten().single { it.id == "enter" }.action)
+        assertEquals(VrKeyboardAction.SPACE, grid.rows.flatten().single { it.id == "space" }.action)
     }
 
-    @Test fun streamKeyboardFunctionPageMapsCommonKeysAndKeepsMeshRowsAligned() {
-        val keyboard = VrKeyboardLayout(stream = true)
-        assertEquals(keyboard.rows.map { it.size }, keyboard.toggleFunctions().rows.map { it.size })
-        val functions = keyboard.toggleFunctions()
-        assertEquals("Tab", functions.copy(row = 1, column = 0).functionKey?.label)
-        assertEquals(android.view.KeyEvent.KEYCODE_TAB, functions.copy(row = 1, column = 0).functionKey?.keyCode)
-        assertEquals(android.view.KeyEvent.KEYCODE_F12, functions.copy(row = 1, column = 3).functionKey?.keyCode)
-        assertEquals(android.view.KeyEvent.KEYCODE_SHIFT_LEFT, functions.copy(row = 2, column = 2).functionKey?.keyCode)
-        assertEquals(android.view.KeyEvent.KEYCODE_V, functions.copy(row = 3, column = 2).functionKey?.keyCode)
-        assertEquals(android.view.KeyEvent.KEYCODE_CTRL_LEFT, functions.copy(row = 3, column = 2).functionKey?.modifier)
-        assertEquals(android.view.KeyEvent.KEYCODE_ESCAPE, functions.copy(row = 1, column = 1).functionKey?.keyCode)
-        assertEquals(VrKeyboardLayout.PAGE, functions.rows.last()[1])
-        assertTrue(functions.copy(row = 4, column = 0).selected == VrKeyboardLayout.LETTERS)
-        assertTrue(functions.copy(row = 4, column = 1).togglePage().symbols)
+    @Test fun pcKeyboardShowsCommonFunctionNavigationAndModifierKeysOnOneGrid() {
+        val keys = VrKeyboardLayout(stream = true).rows.flatten()
+        assertEquals(6, VrKeyboardLayout().rows.size)
+        assertEquals(87, keys.size)
+        val byId = keys.associateBy { it.id }
+        assertEquals(android.view.KeyEvent.KEYCODE_ESCAPE, byId.getValue("escape").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_F12, byId.getValue("function_f12").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_TAB, byId.getValue("tab").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_SHIFT_LEFT, byId.getValue("shift_left").modifier)
+        assertEquals(android.view.KeyEvent.KEYCODE_CTRL_LEFT, byId.getValue("ctrl_left").modifier)
+        assertEquals(android.view.KeyEvent.KEYCODE_MOVE_HOME, byId.getValue("home").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_PAGE_DOWN, byId.getValue("page_down").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_DPAD_UP, byId.getValue("arrow_up").keyCode)
+        assertTrue(byId.getValue("space").width > byId.getValue("letter_a").width)
+        assertEquals(VrKeyboardLayout().rows, VrKeyboardLayout(stream = true).rows)
+    }
+
+    @Test fun verticalNavigationTargetsTheNearestPhysicalKeyCenter() {
+        val numberRow = VrKeyboardLayout(row = 1, column = 0).move(VrKeys.DPAD_DOWN)
+        assertEquals("tab", numberRow.selected.id)
+        val qRowEnd = VrKeyboardLayout(row = 2, column = 16).move(VrKeys.DPAD_DOWN)
+        assertEquals("enter", qRowEnd.selected.id)
+        val bottomToArrow = VrKeyboardLayout(row = 5, column = 9).move(VrKeys.DPAD_UP)
+        assertEquals("arrow_up", bottomToArrow.selected.id)
+    }
+
+    @Test fun physicalKeyRowsAndMeshShareWidthsAndGaps() {
+        val rows = VrKeyboardLayout().rows
+        for (row in rows) {
+            val cells = vrKeyboardCells(row)
+            assertEquals(row.size, cells.size)
+            assertTrue(cells.first().left >= 0f)
+            assertTrue(cells.last().right <= 1f)
+            assertTrue(cells.zipWithNext().all { (left, right) -> left.right <= right.left })
+        }
     }
 
     @Test fun streamKeyboardModifierLatchBuildsAndClearsMetaState() {
@@ -268,6 +288,19 @@ class VrNavigationTest {
             vrKeyboardMetaState(modifiers))
         modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_CTRL_LEFT)
         assertEquals(0, vrKeyboardMetaState(modifiers))
-        assertEquals(modifiers, toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_ALT_RIGHT))
+        modifiers = toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_ALT_RIGHT)
+        assertEquals(android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_RIGHT_ON,
+            vrKeyboardMetaState(modifiers))
+        assertEquals(modifiers, toggleVrKeyboardModifier(modifiers, android.view.KeyEvent.KEYCODE_F1))
+    }
+
+    @Test fun capsLockAffectsLettersAndShiftUsesThePrintedSymbolOnTheSameKey() {
+        val keys = VrKeyboardLayout().rows.flatten().associateBy { it.id }
+        assertEquals("A", keys.getValue("letter_a").textValue(shift = false, capsLock = true))
+        assertEquals("a", keys.getValue("letter_a").textValue(shift = true, capsLock = true))
+        assertEquals("!", keys.getValue("digit_1").textValue(shift = true, capsLock = true))
+        assertEquals("1", keys.getValue("digit_1").textValue(shift = false, capsLock = true))
+        assertEquals(android.view.KeyEvent.KEYCODE_1, keys.getValue("digit_1").keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_0, keys.getValue("digit_0").keyCode)
     }
 }

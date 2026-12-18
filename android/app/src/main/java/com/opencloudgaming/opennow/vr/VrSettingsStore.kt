@@ -22,6 +22,39 @@ class VrSettingsStore(context: Context) {
         menuRepeatMs = prefs.getLong(K_REPEAT, VrSettings.DEFAULT.menuRepeatMs),
         showStatus = prefs.getBoolean(K_STATUS, VrSettings.DEFAULT.showStatus),
         showStreamMonitor = prefs.getBoolean(K_MONITOR, VrSettings.DEFAULT.showStreamMonitor),
+        streamMonitorDisplay = runCatching {
+            val oldMonitorWasEnabled = prefs.getBoolean(K_MONITOR, VrSettings.DEFAULT.showStreamMonitor)
+            val fallback = if (oldMonitorWasEnabled) VrStreamMonitorDisplay.COMPACT
+                else VrSettings.DEFAULT.streamMonitorDisplay
+            VrStreamMonitorDisplay.valueOf(prefs.getString(K_MONITOR_DISPLAY, fallback.name) ?: "")
+        }.getOrDefault(VrSettings.DEFAULT.streamMonitorDisplay),
+        streamMonitorPosition = runCatching {
+            VrStreamMonitorPosition.valueOf(
+                prefs.getString(K_MONITOR_POSITION, VrSettings.DEFAULT.streamMonitorPosition.name) ?: "",
+            )
+        }.getOrDefault(VrSettings.DEFAULT.streamMonitorPosition),
+        streamMonitorOffsetX = prefs.getFloat(K_MONITOR_OFFSET_X, VrSettings.DEFAULT.streamMonitorOffsetX),
+        streamMonitorOffsetY = prefs.getFloat(K_MONITOR_OFFSET_Y, VrSettings.DEFAULT.streamMonitorOffsetY),
+        streamMonitorDepthOffset = prefs.getFloat(
+            K_MONITOR_DEPTH_OFFSET, VrSettings.DEFAULT.streamMonitorDepthOffset,
+        ),
+        streamMonitorScale = prefs.getFloat(K_MONITOR_SCALE, VrSettings.DEFAULT.streamMonitorScale),
+        streamMonitorMetrics = VrStreamMonitorMetrics(
+            fps = prefs.getBoolean(K_MONITOR_METRIC_FPS, VrSettings.DEFAULT.streamMonitorMetrics.fps),
+            latency = prefs.getBoolean(K_MONITOR_METRIC_LATENCY, VrSettings.DEFAULT.streamMonitorMetrics.latency),
+            bitrate = prefs.getBoolean(K_MONITOR_METRIC_BITRATE, VrSettings.DEFAULT.streamMonitorMetrics.bitrate),
+            battery = prefs.getBoolean(K_MONITOR_METRIC_BATTERY, VrSettings.DEFAULT.streamMonitorMetrics.battery),
+            resolution = prefs.getBoolean(K_MONITOR_METRIC_RESOLUTION, VrSettings.DEFAULT.streamMonitorMetrics.resolution),
+            codec = prefs.getBoolean(K_MONITOR_METRIC_CODEC, VrSettings.DEFAULT.streamMonitorMetrics.codec),
+            jitter = prefs.getBoolean(K_MONITOR_METRIC_JITTER, VrSettings.DEFAULT.streamMonitorMetrics.jitter),
+            packetLoss = prefs.getBoolean(K_MONITOR_METRIC_PACKET_LOSS, VrSettings.DEFAULT.streamMonitorMetrics.packetLoss),
+            gameFps = prefs.getBoolean(K_MONITOR_METRIC_GAME_FPS, VrSettings.DEFAULT.streamMonitorMetrics.gameFps),
+            receivedDecodedFps = prefs.getBoolean(
+                K_MONITOR_METRIC_RECEIVED_DECODED_FPS,
+                VrSettings.DEFAULT.streamMonitorMetrics.receivedDecodedFps,
+            ),
+            decodeTime = prefs.getBoolean(K_MONITOR_METRIC_DECODE_TIME, VrSettings.DEFAULT.streamMonitorMetrics.decodeTime),
+        ),
         showCenterAlignmentLine = prefs.getBoolean(
             K_ALIGN_LINE, VrSettings.DEFAULT.showCenterAlignmentLine,
         ),
@@ -31,6 +64,7 @@ class VrSettingsStore(context: Context) {
         backgroundImageUri = prefs.getString(K_BG_URI, VrSettings.DEFAULT.backgroundImageUri) ?: "",
         backgroundBrightness = prefs.getFloat(K_BG_BRIGHT, VrSettings.DEFAULT.backgroundBrightness),
         ipdScale = prefs.getFloat(K_IPD_SCALE, VrSettings.DEFAULT.ipdScale),
+        eyeWindowSpacing = prefs.getFloat(K_EYE_WINDOW_SPACING, VrSettings.DEFAULT.eyeWindowSpacing),
         screenFillMode = runCatching {
             VrScreenFillMode.valueOf(
                 prefs.getString(K_FILL_MODE, VrSettings.DEFAULT.screenFillMode.name) ?: "",
@@ -93,6 +127,23 @@ class VrSettingsStore(context: Context) {
             .putLong(K_REPEAT, s.menuRepeatMs)
             .putBoolean(K_STATUS, s.showStatus)
             .putBoolean(K_MONITOR, s.showStreamMonitor)
+            .putString(K_MONITOR_DISPLAY, s.streamMonitorDisplay.name)
+            .putString(K_MONITOR_POSITION, s.streamMonitorPosition.name)
+            .putFloat(K_MONITOR_OFFSET_X, s.streamMonitorOffsetX)
+            .putFloat(K_MONITOR_OFFSET_Y, s.streamMonitorOffsetY)
+            .putFloat(K_MONITOR_DEPTH_OFFSET, s.streamMonitorDepthOffset)
+            .putFloat(K_MONITOR_SCALE, s.streamMonitorScale)
+            .putBoolean(K_MONITOR_METRIC_FPS, s.streamMonitorMetrics.fps)
+            .putBoolean(K_MONITOR_METRIC_LATENCY, s.streamMonitorMetrics.latency)
+            .putBoolean(K_MONITOR_METRIC_BITRATE, s.streamMonitorMetrics.bitrate)
+            .putBoolean(K_MONITOR_METRIC_BATTERY, s.streamMonitorMetrics.battery)
+            .putBoolean(K_MONITOR_METRIC_RESOLUTION, s.streamMonitorMetrics.resolution)
+            .putBoolean(K_MONITOR_METRIC_CODEC, s.streamMonitorMetrics.codec)
+            .putBoolean(K_MONITOR_METRIC_JITTER, s.streamMonitorMetrics.jitter)
+            .putBoolean(K_MONITOR_METRIC_PACKET_LOSS, s.streamMonitorMetrics.packetLoss)
+            .putBoolean(K_MONITOR_METRIC_GAME_FPS, s.streamMonitorMetrics.gameFps)
+            .putBoolean(K_MONITOR_METRIC_RECEIVED_DECODED_FPS, s.streamMonitorMetrics.receivedDecodedFps)
+            .putBoolean(K_MONITOR_METRIC_DECODE_TIME, s.streamMonitorMetrics.decodeTime)
             .putBoolean(K_ALIGN_LINE, s.showCenterAlignmentLine)
             .putBoolean(K_H_MIRROR, s.horizontalMirror)
             .putBoolean(K_V_FLIP, s.verticalFlip)
@@ -100,6 +151,7 @@ class VrSettingsStore(context: Context) {
             .putString(K_BG_URI, s.backgroundImageUri)
             .putFloat(K_BG_BRIGHT, s.backgroundBrightness)
             .putFloat(K_IPD_SCALE, s.ipdScale)
+            .putFloat(K_EYE_WINDOW_SPACING, s.eyeWindowSpacing)
             .putString(K_FILL_MODE, s.screenFillMode.name)
             .putFloat(K_ZOOM, s.zoomScale)
             .putBoolean(K_PASSTHROUGH, s.passthroughEnabled)
@@ -136,6 +188,7 @@ class VrSettingsStore(context: Context) {
         const val K_BG_URI = "backgroundImageUri"
         const val K_BG_BRIGHT = "backgroundBrightness"
         const val K_IPD_SCALE = "ipdScale"
+        const val K_EYE_WINDOW_SPACING = "eyeWindowSpacing"
         const val K_FILL_MODE = "screenFillMode"
         const val K_ZOOM = "zoomScale"
         const val K_PASSTHROUGH = "passthroughEnabled"
@@ -149,5 +202,22 @@ class VrSettingsStore(context: Context) {
         const val K_PASSTHROUGH_ROTATION = "passthroughRotation"
         const val K_PASSTHROUGH_MIRROR = "passthroughMirror"
         const val K_PASSTHROUGH_HEAD_LOCKED = "passthroughHeadLocked"
+        const val K_MONITOR_DISPLAY = "streamMonitorDisplay"
+        const val K_MONITOR_POSITION = "streamMonitorPosition"
+        const val K_MONITOR_OFFSET_X = "streamMonitorOffsetX"
+        const val K_MONITOR_OFFSET_Y = "streamMonitorOffsetY"
+        const val K_MONITOR_DEPTH_OFFSET = "streamMonitorDepthOffset"
+        const val K_MONITOR_SCALE = "streamMonitorScale"
+        const val K_MONITOR_METRIC_FPS = "streamMonitorMetricFps"
+        const val K_MONITOR_METRIC_LATENCY = "streamMonitorMetricLatency"
+        const val K_MONITOR_METRIC_BITRATE = "streamMonitorMetricBitrate"
+        const val K_MONITOR_METRIC_BATTERY = "streamMonitorMetricBattery"
+        const val K_MONITOR_METRIC_RESOLUTION = "streamMonitorMetricResolution"
+        const val K_MONITOR_METRIC_CODEC = "streamMonitorMetricCodec"
+        const val K_MONITOR_METRIC_JITTER = "streamMonitorMetricJitter"
+        const val K_MONITOR_METRIC_PACKET_LOSS = "streamMonitorMetricPacketLoss"
+        const val K_MONITOR_METRIC_GAME_FPS = "streamMonitorMetricGameFps"
+        const val K_MONITOR_METRIC_RECEIVED_DECODED_FPS = "streamMonitorMetricReceivedDecodedFps"
+        const val K_MONITOR_METRIC_DECODE_TIME = "streamMonitorMetricDecodeTime"
     }
 }

@@ -48,8 +48,8 @@ android {
         // target changes are audited; LAN access is permission-gated at its feature boundary.
         //noinspection EditedTargetSdkVersion
         targetSdk = 37
-        versionCode = 223
-        versionName = "2.6.7"
+        versionCode = 224
+        versionName = "2.6.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // The upstream APK feed ships a different signer and does not contain Cardboard.

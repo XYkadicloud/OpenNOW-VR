@@ -36,16 +36,13 @@ Key design decisions (these are intentional, not oversights):
 - VR is an **overlay inside the existing `MainActivity`**, not a new Activity, so the original controller → stream input path is preserved.
 - The headline adjustable setting is **stream window size** (`screenScale`), alongside distance, brightness, curvature, vertical offset, stereo/mono mode and gamepad tuning.
 
-> **Status:** the Cardboard video bridge and in-VR settings are implemented. The current maintenance build includes fixes for streamed mouse clicks, controller Start/Options taps, the stream soft keyboard, stereo window spacing, and floating stream statistics. Local Android compilation and VR unit tests pass. Physical-headset behavior for this maintenance build still needs confirmation. See [README-VR.md](README-VR.md) for the current status and controls.
+> **Status:** this maintenance update keeps the existing camera IPD adjustment and adds a separate control for the physical spacing of the left and right screen windows. It also updates the VR stream keyboard and floating performance monitors. GitHub Actions verification and physical-headset testing are pending. See [README-VR.md](README-VR.md) for current details.
 
-### Download the v0.11.0 stable release
+### Latest stable release
 
-- [ARM64 APK for Android phones, tablets, and Cardboard headsets](https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.11.0/OpenNOW-VR-v0.11.0-arm64-v8a-release.apk)
-- [x86_64 APK for Android emulators on a PC, including MuMu](https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.11.0/OpenNOW-VR-v0.11.0-x86_64-release.apk). This is an Android build, not a Windows desktop app.
-- [VR module source bundle r11](https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.11.0/OpenNOW-VR-modules-20261217-r11.zip)
-- [Release notes and verification details](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0)
+- The current stable release is [v0.11.0](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0). A maintenance release for these changes will be linked here after its cloud build passes.
 
-The APKs report Android version **2.6.7** and `versionCode 223`. The build prefers external storage. If an SD card is removed or unmounted, including USB mass-storage mode, Android may stop the app until the storage is available again. The VR preview images below are automated layout previews, not physical-headset captures.
+The v0.11.0 APKs report Android version **2.6.7** and `versionCode 223`. The maintenance build targets **2.6.8** and `versionCode 224`. The APK manifest prefers external storage. If an SD card is removed or unmounted, including USB mass-storage mode, Android may stop the app until the storage is available again. The VR preview images below are automated layout previews, not physical-headset captures.
 
 ### VR interface previews
 

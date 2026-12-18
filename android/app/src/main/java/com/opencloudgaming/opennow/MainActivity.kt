@@ -354,6 +354,12 @@ class MainActivity : ComponentActivity() {
         if (VrSession.onKeyEvent(event, shortcutKey)) return true
         if (VrSession.enabled.value) {
             if (VrSession.content.value == VrContent.GAME) {
+                // The stream editor's soft keyboard is drawn over the game while content remains
+                // GAME. Give its controller navigation first refusal so D-pad/A/X/Y reach the
+                // keyboard instead of being sent to the remote game underneath it.
+                if (VrSession.keyboardKey?.invoke(vrUiKey(shortcutKey), event.action, event.repeatCount) == true) {
+                    return true
+                }
                 NativeStreamInputRouter.dispatchVrGameKey(event)
             } else {
                 dispatchVrUiKey(event, shortcutKey)
@@ -514,7 +520,8 @@ class MainActivity : ComponentActivity() {
             )
             if (event.actionMasked == MotionEvent.ACTION_MOVE) VrSession.onTriggerEvent(l2, r2, event.deviceId)
             if (VrSession.content.value == VrContent.GAME) {
-                NativeStreamInputRouter.dispatchVrGameMotion(event)
+                if (VrSession.keyboardKey != null) dispatchVrStick(event)
+                else NativeStreamInputRouter.dispatchVrGameMotion(event)
             } else {
                 dispatchVrStick(event)
             }

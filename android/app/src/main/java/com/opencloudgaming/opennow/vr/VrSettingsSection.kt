@@ -118,6 +118,8 @@ fun VrSettingsSection() {
             VrSession.updateSettings(settings.copy(showStatus = checked))
         }
 
+        VrStreamMonitorSettings(settings)
+
         SettingSwitch(
             label = "串流画面左右镜像",
             checked = settings.horizontalMirror,
@@ -329,11 +331,79 @@ fun VrSettingsSection() {
             Text("恢复默认")
         }
         Text(
-            text = "此项调整左右眼看到的 VR 游戏窗口间距（改变双眼画面的相对水平位置），不是移动单眼画面里的内容。1.00x 保持 Cardboard 默认值。" +
+            text = "IPD 调整双眼场景视差。它下方的左右眼窗口间距直接移动手机屏幕上的两块成像窗口，调大可把两只眼的窗口向外分开。" +
+                "两项的 1.00x 都保持 Cardboard 默认值。窗口向外移动会裁切外侧画面，并在中间留出黑色间隔。" +
                 "出现重影时，先扫描眼镜二维码，再从 1.00x 小幅微调，并以实际佩戴舒适、能融合为准。" +
                 "如果只有游戏画面倒置，请调整上下翻转或左右镜像。相机透视需要相机权限。",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+    }
+}
+
+/** These controls belong to the VR monitor and do not change the phone status bar. */
+@Composable
+private fun VrStreamMonitorSettings(settings: VrSettings) {
+    val display = settings.streamMonitorDisplay
+    val displayLabel = when (display) {
+        VrStreamMonitorDisplay.OFF -> "关闭"
+        VrStreamMonitorDisplay.COMPACT -> "紧凑悬浮条"
+        VrStreamMonitorDisplay.DETAILED -> "详细性能面板"
+    }
+    TextButton(onClick = {
+        val next = VrStreamMonitorDisplay.entries[(display.ordinal + 1) % VrStreamMonitorDisplay.entries.size]
+        VrSession.updateSettings(settings.copy(
+            showStreamMonitor = next != VrStreamMonitorDisplay.OFF,
+            streamMonitorDisplay = next,
+        ))
+    }) { Text("VR 性能面板显示方式：$displayLabel（点击切换）") }
+    Text(
+        "在这里选择串流性能面板的样式、空间位置和显示内容。面板与游戏幕布保持相近距离，转头时一起移动。",
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+    if (display == VrStreamMonitorDisplay.OFF) return
+    TextButton(onClick = {
+        VrSession.updateSettings(settings.copy(streamMonitorPosition = when (settings.streamMonitorPosition) {
+            VrStreamMonitorPosition.TOP -> VrStreamMonitorPosition.RIGHT
+            VrStreamMonitorPosition.RIGHT -> VrStreamMonitorPosition.TOP
+        }))
+    }) {
+        Text("性能面板位置 ${if (settings.streamMonitorPosition == VrStreamMonitorPosition.TOP) "幕布上方" else "幕布右侧"}（点击切换）")
+    }
+    NumberSlider(
+        "性能面板左右移动", settings.streamMonitorOffsetX,
+        VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+        VrRanges.STREAM_MONITOR_OFFSET_STEP, unit = "m",
+    ) { VrSession.updateSettings(settings.copy(streamMonitorOffsetX = it)) }
+    NumberSlider(
+        "性能面板上下移动", settings.streamMonitorOffsetY,
+        VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+        VrRanges.STREAM_MONITOR_OFFSET_STEP, unit = "m",
+    ) { VrSession.updateSettings(settings.copy(streamMonitorOffsetY = it)) }
+    NumberSlider(
+        "性能面板远近偏移", settings.streamMonitorDepthOffset,
+        VrRanges.STREAM_MONITOR_DEPTH_MIN, VrRanges.STREAM_MONITOR_DEPTH_MAX,
+        VrRanges.STREAM_MONITOR_DEPTH_STEP, unit = "m",
+    ) { VrSession.updateSettings(settings.copy(streamMonitorDepthOffset = it)) }
+    NumberSlider(
+        "性能面板大小", settings.streamMonitorScale,
+        VrRanges.STREAM_MONITOR_SCALE_MIN, VrRanges.STREAM_MONITOR_SCALE_MAX,
+        VrRanges.STREAM_MONITOR_SCALE_STEP, unit = "x",
+    ) { VrSession.updateSettings(settings.copy(streamMonitorScale = it)) }
+    val metrics = settings.streamMonitorMetrics
+    fun update(value: VrStreamMonitorMetrics) = VrSession.updateSettings(settings.copy(streamMonitorMetrics = value))
+    SettingSwitch("性能面板显示帧率", metrics.fps) { update(metrics.copy(fps = it)) }
+    SettingSwitch("性能面板显示延迟", metrics.latency) { update(metrics.copy(latency = it)) }
+    SettingSwitch("性能面板显示码率", metrics.bitrate) { update(metrics.copy(bitrate = it)) }
+    SettingSwitch("性能面板显示电量", metrics.battery) { update(metrics.copy(battery = it)) }
+    if (display == VrStreamMonitorDisplay.DETAILED) {
+        SettingSwitch("性能面板显示分辨率", metrics.resolution) { update(metrics.copy(resolution = it)) }
+        SettingSwitch("性能面板显示编码格式", metrics.codec) { update(metrics.copy(codec = it)) }
+        SettingSwitch("性能面板显示网络抖动", metrics.jitter) { update(metrics.copy(jitter = it)) }
+        SettingSwitch("性能面板显示丢包率", metrics.packetLoss) { update(metrics.copy(packetLoss = it)) }
+        SettingSwitch("性能面板显示游戏帧率", metrics.gameFps) { update(metrics.copy(gameFps = it)) }
+        SettingSwitch("性能面板显示接收与解码帧率", metrics.receivedDecodedFps) { update(metrics.copy(receivedDecodedFps = it)) }
+        SettingSwitch("性能面板显示解码耗时", metrics.decodeTime) { update(metrics.copy(decodeTime = it)) }
     }
 }

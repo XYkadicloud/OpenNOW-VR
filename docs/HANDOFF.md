@@ -1,6 +1,6 @@
 # OpenNOW-VR 交接文档（给接手的 Agent）
 
-> 更新：2026-12-17（Asia/Kuala_Lumpur）
+> 更新：2026-12-18（Asia/Kuala_Lumpur）
 > **本文是唯一入口。先读完第 0、2、3 节，再动手。**
 > 编写原则：只记录已用磁盘文件 / GitHub API 核实的事实。凡未验证的一律标注「未验证」或「待真机」，
 > 不得把「计划做」「应该可以」写成「已完成」。本文所有路径、run ID、常量均可自行复核。
@@ -12,9 +12,9 @@
 1. **这是什么**：从 `XYkadicloud/OpenNOW-Android` fork 出来的独立公开仓库 `OpenNOW-VR`，
    在手机 Google Cardboard（纸盒 VR）里把**平面 2D 串流画面**放进黑色 VR 空间。不是 3D 游戏，
    不是立体视频。
-2. **现在到哪一步**：本机主分支工作树正在修复鼠标点击映射、Start / Options 短按、串流软键盘、
-   左右眼窗口间距和悬浮性能面板。Android Kotlin 编译与 VR 范围 JVM 测试已在本机通过，
-   Android instrumentation 源码也已编译。发布构建仍需 GitHub Actions 验证。
+2. **现在到哪一步**：主分支工作树保留相机视差 IPD，并新增畸变后输出层的左右眼手机屏幕窗口间距；
+   另有同屏 PC 软键盘、VR 性能设置页、手柄焦点与鼠标映射修复。用户要求使用 GitHub Actions 云端构建。
+   当前改动尚未推送，本轮完整构建与测试待云端验证。
 3. **最重要的一条经验**：**CI 全绿 ≠ 真机能用**。曾经出现 AAR 缺 `libcardboard_sdk_jni.so`，
    CI 全绿但用户点「进入 VR」直接闪退（已修）；更隐蔽的一次是 `VrModeHost` 的 Compose
    `DisposableEffect` 竞态把刚创建的 VR view 误销毁，真机「进 VR 啥也没有」（§12，已修）。
@@ -22,8 +22,8 @@
 4. **绝对不能做**：3D/SBS/左右眼不同内容、gaze/眼球/凝视/dwell/头部动作确认、
    把电视版 UI 放回主界面、把 2.3.8 只改个版本号冒充适配、
    **把 `DisposableEffect` 清理逻辑改回读共享 `viewRef` 的写法**（§12.3）。
-5. **本轮后续**：确认新提交的 GitHub Actions 全绿并发布正式包；然后让用户实机复测鼠标、手柄、
-   软键盘、IPD、两种统计面板和 R8 release 包。不要把旧构建的设备验证记作本轮验收。
+5. **本轮后续**：推送后核对 ARM64 / x86_64 云端构建与测试，再发布新 Stable 及模块源码包；
+   用户实机复测鼠标、手柄、软键盘、IPD、窗口间距、两种统计面板和 R8 release 包。旧构建结果不作本轮验收。
 
 ---
 
@@ -2363,8 +2363,8 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 
 - VR 中只让手机触屏点击触发视角回正。外接鼠标和 PS4 触控板指针优先进入串流鼠标路由，点击事件发送到游戏。
 - Start / Options 短按改为保留控制器按键码的延时释放，按下至少保持 50 ms。设备断连、输入焦点变化和退出 VR 时会清理待释放按键。
-- 串流软键盘增加 F1–F12、Tab、Esc、方向键、Home / End、Insert / Delete、Page Up / Down、Ctrl / Alt / Shift 与常见组合键。功能键页可分别回到字母页或符号页。
-- IPD 设置项文案指向左右眼窗口间距，渲染器在左右眼最终画面上应用相反方向的水平位移。
+- 串流软键盘增加功能键；2026-12-18 改为同屏标准 87 键布局，详见 §28。
+- 旧版误将 IPD 当作手机屏幕窗口间距；2026-12-18 已拆成独立设置，详见 §28。
 - 游戏以外增加圆角性能面板。紧凑样式显示 FPS、延迟、码率、电量，详细样式单独显示串流数据，电池状态按 8 秒读取一次。
 - VR 快捷面板提供摄像头透视开关，继续游戏仍由 B 键返回。
 
@@ -2374,11 +2374,10 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 
 | 检查 | 结果 |
 | --- | --- |
-| `:app:testDebugUnitTest` 的 VR 包（含指针路由回归测试） | 17 个测试套件、224 项测试、0 失败 |
-| `:app:compileDebugAndroidTestKotlin` | 通过 |
-| `git diff --check` | 通过 |
-| `:app:buildNvst` | 本机 Rust Android 交叉编译目标未配置，局部验证中跳过，须由 CI 完成完整构建 |
-| PS4 / Xbox 控制器、鼠标、Cardboard 头显和真实云游戏 | 本轮未在用户设备上操作，须实机复测 |
+| `:app:testDebugUnitTest` 与 `:app:compileDebugAndroidTestKotlin` | 仅旧版 v0.11.0 CI 结果，不代表 §28 修改 |
+| 本轮 `git diff --check` | 已通过一次初检；推送前再次核对 |
+| 本轮云端构建和 JVM 测试 | 待 GitHub Actions 执行 |
+| PS4 / Xbox 控制器、鼠标、Cardboard 头显和真实云游戏 | 未在用户设备上操作，须实机复测 |
 
 自动化截图位于 `docs/screenshots/`，使用合成红色视频纹理和固定测试统计值。只展示 UI 布局，不能作为真实串流或头显实测凭证。
 
@@ -2397,3 +2396,32 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 - Stable Release ID `485821334`，下载页 <https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0>。资产包括 ARM64 APK、PC Android 模拟器用 x86_64 APK 和 r11 模块包。没有上传 debug APK。
 - 控制器、鼠标、Cardboard 头显和真实云游戏串流没有在用户实体设备上操作，本轮硬件行为仍需实机复测。README 图片仍是合成内容的自动化预览。
 - APK 优先安装到外部存储。SD 卡被卸载（包括 USB 大容量存储模式）或物理拔出时，Android 可能终止 App 并使其暂时不可用。
+
+## 28. 2026-12-18 窗口间距、PC 键盘与 VR 性能设置
+
+### 28.1 本轮内容
+
+- 保留 `ipdScale` 的场景相机视差功能，并在其正下方新增 `eyeWindowSpacing`。该设置在 Cardboard 镜头畸变合成后对完整双目画面做输出窗口位移，左右眼分别裁剪在原屏幕半区，默认 `1.00x`，范围 `0.50x–1.60x`。单目模式不移动双眼窗口。
+- 头显菜单的「画面」页把“左右眼窗口间距”放在 IPD 后一行。手机端与头显端都读写同一个持久化字段。
+- 软键盘改成同屏 87 键 QWERTY 布局，含功能键、数字行、编辑导航键与修饰键。手柄方向键和左摇杆导航，A 选择，Start 提交，B 取消。
+- VR 设置加入“性能”页，可控制关闭 / 紧凑 / 详细模式、上方 / 右侧位置、XYZ 偏移、尺寸和 11 项监控指标。旧版仅有 `showStreamMonitor=true` 的设置迁移到紧凑模式。
+- Android 应用版本目标为 `2.6.8` / `versionCode 224`，GitHub 正式版目标为 `v0.12.0`。Actions 工作流会同时构建 ARM64 手机包与 x86_64 PC Android 模拟器包。
+- GitHub Actions 只负责云端构建、测试和上传工件，不会创建 Release。完成云端验证后，需要下载工件、更新 README / 本交接文档、制作包含新增文件的模块源码 ZIP，再通过 GitHub API 发布 Stable。
+- `README.md` 的 VR 截图是自动化版式预览，使用合成画面和测试统计值，不是本轮头显实测照片。
+
+### 28.2 本轮验证状态
+
+| 检查 | 状态 |
+| --- | --- |
+| 键盘布局和几何 JVM 定向检查 | 子代理编译并运行 30 项 JUnit 测试，通过；该检查未覆盖 Android 集成层 |
+| 完整 Gradle / Android 编译和全套 VR JVM 测试 | 用户指定云端构建，本地未运行；GitHub Actions 待触发 |
+| `git diff --check` | 首轮通过，推送前应再次运行 |
+| GL 输出层移动及 Cardboard 光学效果 | 静态代码与纯几何计算已接线，真实屏幕效果待头显复测 |
+| 鼠标、PS4 / Xbox 手柄、串流键盘及悬浮性能面板 | 代码路径已检查，用户实体设备行为待复测 |
+
+### 28.3 发布验收
+
+- 必须确认本轮 ARM64 和 x86_64 两个 release APK 构建、签名、non-debuggable、native 库守卫及 VR JVM 测试均通过。
+- 只有当前提交的 Actions run 全绿后才创建 `v0.12.0` Stable。Release 应附 ARM64 APK、x86_64 模拟器 APK 与含本轮新增文件的模块源码 ZIP，不上传 debug APK。
+- 发布后验证 Release ID、资产名称 / 大小和下载页，并把 run ID、commit、版本、测试数及未完成的真机验证更新到本节。
+- 用户提供的 GitHub 令牌不得放进源码、文档、ZIP、命令输出或 release notes；优先使用本机 Git Credential Manager 的现有凭据。

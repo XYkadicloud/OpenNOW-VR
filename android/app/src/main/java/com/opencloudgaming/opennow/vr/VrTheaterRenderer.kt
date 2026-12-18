@@ -191,6 +191,10 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     // -----------------------------------------------------------------------------------------
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+    private var spacingWidth = 0
+    private var cachedSpacing = Float.NaN
+    private var leftEyeWindow: VrStereoEyeWindow? = null
+    private var rightEyeWindow: VrStereoEyeWindow? = null
     private var zoomTextureId = 0
     private var zoomTexWidth = 0
     private var zoomTexHeight = 0
@@ -335,7 +339,13 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             next.screenVerticalOffset != prev.screenVerticalOffset ||
             next.curvature != prev.curvature ||
             next.horizontalMirror != prev.horizontalMirror ||
-            next.verticalFlip != prev.verticalFlip
+            next.verticalFlip != prev.verticalFlip ||
+            next.streamMonitorDisplay != prev.streamMonitorDisplay ||
+            next.streamMonitorPosition != prev.streamMonitorPosition ||
+            next.streamMonitorOffsetX != prev.streamMonitorOffsetX ||
+            next.streamMonitorOffsetY != prev.streamMonitorOffsetY ||
+            next.streamMonitorDepthOffset != prev.streamMonitorDepthOffset ||
+            next.streamMonitorScale != prev.streamMonitorScale
         val panelChanged = next != prev
         settings = next
         // Geometry buffers are only touched on the GL thread (see onDrawEye); applySettings runs
@@ -667,13 +677,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
     override fun onFinishFrame(viewport: Viewport) {
         // Zoom the FINISHED composite (which still has both eyes + lens distortion), then draw the
         // fixed screen-space alignment line last so it is never scaled with the picture.
-        if (frameSettings.screenFillMode == VrScreenFillMode.FILL) {
-            drawZoomFill(viewport, frameSettings)
-        } else {
-            // Most common real-device cause of "依然不能全屏": SharedPreferences remembered an
-            // older DISTORTED choice, so the whole zoom path is skipped before it can run.
-            noteZoomSkip("screenFillMode=DISTORTED（原版／可回退），2D 设置页把它切回「单纯放大」")
-        }
+        drawZoomFill(viewport, frameSettings)
         drawScreenSpaceAlignmentLine(settings, viewport)
     }
 
@@ -697,7 +701,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         logLastZoomSkip = null
     }
 
-    /** Zoom each distorted eye about its own centre. Never move the stereo seam. */
+    /** Zoom and position the completed eye windows, clipping each to its own screen half. */
     private fun drawZoomFill(viewport: Viewport, s: VrSettings) {
         val w = if (viewport.width > 0) viewport.width else surfaceWidth
         val h = if (viewport.height > 0) viewport.height else surfaceHeight
@@ -709,13 +713,14 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             noteZoomSkip("all snapshot strategies failed on this GL context（已永久降级，保留 SDK 原画）")
             return
         }
-        val zoom = s.zoomScale
-        if (zoom <= 1.001f) {
-            noteZoomSkip("zoomScale=${s.zoomScale}（1.00x = 关闭放大）")
-            return
-        }
-        // The monitor shares the scene's zoom so toggling it never changes the game framing.
-        if (lastMenuOpen || frameContent != VrContent.GAME || !hasVideoFrame) return
+        // Menus keep their original size. Window spacing applies to the whole stereo output,
+        // including menus, so reopening a panel cannot move the lens centres back again.
+        val zoom = if (s.screenFillMode == VrScreenFillMode.FILL && !lastMenuOpen &&
+            frameContent == VrContent.GAME && hasVideoFrame
+        ) s.zoomScale else 1f
+        val stereo = s.viewerMode == VrViewerMode.CARDBOARD
+        val spacing = if (stereo) s.eyeWindowSpacing else 1f
+        if (zoom <= 1.001f && spacing == 1f) return
         val prog = panel
         if (prog == null) {
             noteZoomSkip("panel program not ready")
@@ -729,6 +734,13 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             return
         }
 
+        // Clear only after the snapshot succeeded. Shifted viewports leave a gap, and the
+        // unshifted SDK frame must not remain visible underneath that gap.
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
         GLES20.glUseProgram(prog.program)
         GLES20.glUniformMatrix4fv(prog.mvp, 1, false, identityMatrix, 0)
         GLES20.glUniform1f(prog.brightness, 1f)
@@ -741,7 +753,14 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         GLES20.glEnableVertexAttribArray(prog.position)
         GLES20.glVertexAttribPointer(prog.position, 3, GLES20.GL_FLOAT, false, 12, zoomPositionBuffer)
         GLES20.glEnableVertexAttribArray(prog.texCoord)
-        val eyes = if (s.viewerMode == VrViewerMode.CARDBOARD) 2 else 1
+        val eyes = if (stereo) 2 else 1
+        if (stereo && (spacingWidth != w || cachedSpacing != spacing)) {
+            leftEyeWindow = VrStereoWindowSpacing.eyeWindow(w, 0, spacing)
+            rightEyeWindow = VrStereoWindowSpacing.eyeWindow(w, 1, spacing)
+            spacingWidth = w
+            cachedSpacing = spacing
+        }
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         val bottom = VrWindowGeometry.zoomEdge(0f, .5f, zoom)
         val top = 1f - bottom
         for (i in 0 until eyes) {
@@ -750,7 +769,9 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
             val center = (start + end) * .5f / w
             val l = VrWindowGeometry.zoomEdge(start.toFloat() / w, center, zoom)
             val r = VrWindowGeometry.zoomEdge(end.toFloat() / w, center, zoom)
-            GLES20.glViewport(start, 0, end - start, h)
+            val window = if (!stereo) null else if (i == 0) leftEyeWindow else rightEyeWindow
+            GLES20.glViewport(window?.viewportX ?: start, 0, window?.viewportWidth ?: (end - start), h)
+            GLES20.glScissor(window?.clipX ?: start, 0, window?.clipWidth ?: (end - start), h)
             zoomTexCoordBuffer.clear()
             zoomTexCoordBuffer.put(l).put(bottom).put(r).put(bottom)
                 .put(l).put(top).put(r).put(top).position(0)
@@ -759,6 +780,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         }
         GLES20.glDisableVertexAttribArray(prog.position)
         GLES20.glDisableVertexAttribArray(prog.texCoord)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
 
         // Restore the full-screen viewport. The alignment line reasserts its own anyway, but the
         // SDK may also draw after onFinishFrame() on some devices.
@@ -1395,13 +1417,23 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         val right = gameTx + gameScaleX * screenRight
         val centerY = gameTy + gameScaleY * s.screenVerticalOffset
         val halfHeight = u * gameScaleY
-        if (uiTexture.compactStats) {
-            VrWindowGeometry.placeCompactStats(statsPairedModel, gameTx, d2, centerY, halfHeight)
-        } else if (right * d2 >= (ccx + cw) * screenEdgeDepth) {
-            VrWindowGeometry.placeStats(statsPairedModel, right, screenEdgeDepth, centerY, halfHeight)
-        } else {
-            VrWindowGeometry.placeStats(statsPairedModel, ccx + cw, d2, centerY, halfHeight)
-        }
+        val monitorUsesStreamEdge = right * d2 >= (ccx + cw) * screenEdgeDepth
+        VrWindowGeometry.placeStreamMonitor(
+            out = statsPairedModel,
+            position = s.streamMonitorPosition,
+            compact = uiTexture.compactStats,
+            edgeX = if (monitorUsesStreamEdge) right else ccx + cw,
+            edgeDepth = if (monitorUsesStreamEdge) screenEdgeDepth else d2,
+            centerX = gameTx,
+            depth = d2,
+            centerY = centerY,
+            halfHeight = halfHeight,
+            aspect = VrWindowGeometry.statsAspect(uiTexture.compactStats),
+            scale = s.streamMonitorScale,
+            offsetX = s.streamMonitorOffsetX,
+            offsetY = s.streamMonitorOffsetY,
+            depthOffset = s.streamMonitorDepthOffset,
+        )
 
         // Base UVs match VrScreenGeometry (v=0 at the TOP of the quad). Bake the sensor/display
         // rotation and the front-camera mirror into the sampled coords: pure CPU buffer work,
@@ -1697,13 +1729,22 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (!lastMenuOpen) {
             screenRight = -mesh.positions[0]
             screenEdgeDepth = -mesh.positions[2]
-            if (uiTexture.compactStats) {
-                VrWindowGeometry.placeCompactStats(statsModel, 0f, s.screenDistanceMeters,
-                    s.screenVerticalOffset, VrScreenGeometry.halfHeight(s.screenScale))
-            } else {
-                VrWindowGeometry.placeStats(statsModel, screenRight, screenEdgeDepth, s.screenVerticalOffset,
-                    VrScreenGeometry.halfHeight(s.screenScale))
-            }
+            VrWindowGeometry.placeStreamMonitor(
+                out = statsModel,
+                position = s.streamMonitorPosition,
+                compact = uiTexture.compactStats,
+                edgeX = screenRight,
+                edgeDepth = screenEdgeDepth,
+                centerX = 0f,
+                depth = s.screenDistanceMeters,
+                centerY = s.screenVerticalOffset,
+                halfHeight = VrScreenGeometry.halfHeight(s.screenScale),
+                aspect = VrWindowGeometry.statsAspect(uiTexture.compactStats),
+                scale = s.streamMonitorScale,
+                offsetX = s.streamMonitorOffsetX,
+                offsetY = s.streamMonitorOffsetY,
+                depthOffset = s.streamMonitorDepthOffset,
+            )
             if (s.passthroughEnabled) ptConfigDirty = true
         }
         positionBuffer.clear()

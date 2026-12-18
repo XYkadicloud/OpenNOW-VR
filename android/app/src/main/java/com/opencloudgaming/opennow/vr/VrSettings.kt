@@ -107,6 +107,27 @@ enum class VrPassthroughFrameRate(val fps: Int) { FPS_15(15), FPS_30(30), FPS_60
  */
 enum class VrPassthroughRotation(val degrees: Int) { AUTO(-1), R0(0), R90(90), R180(180), R270(270) }
 
+/** Layout chosen for the optional in-VR streaming performance monitor. */
+enum class VrStreamMonitorDisplay { OFF, COMPACT, DETAILED }
+
+/** The monitor can float above the stream screen or to its right side. */
+enum class VrStreamMonitorPosition { TOP, RIGHT }
+
+/** Individually selectable readings in the in-VR monitor. */
+data class VrStreamMonitorMetrics(
+    val fps: Boolean = true,
+    val latency: Boolean = true,
+    val bitrate: Boolean = true,
+    val battery: Boolean = true,
+    val resolution: Boolean = true,
+    val codec: Boolean = true,
+    val jitter: Boolean = true,
+    val packetLoss: Boolean = true,
+    val gameFps: Boolean = true,
+    val receivedDecodedFps: Boolean = true,
+    val decodeTime: Boolean = true,
+)
+
 /** Numeric bounds for every adjustable VR parameter. Kept here so UI, storage and tests agree. */
 object VrRanges {
     const val SCREEN_SCALE_MIN = 0.5f
@@ -146,6 +167,10 @@ object VrRanges {
     const val IPD_SCALE_MAX = 1.6f
     const val IPD_SCALE_STEP = 0.05f
 
+    const val EYE_WINDOW_SPACING_MIN = 0.5f
+    const val EYE_WINDOW_SPACING_MAX = 1.6f
+    const val EYE_WINDOW_SPACING_STEP = 0.02f
+
     /**
      * Uniform post-process zoom used by VrScreenFillMode.FILL. 1.00 = original SDK output.
      * The upper bound was raised from 2.00 to 2.50 after real-device feedback: Cardboard QR
@@ -176,6 +201,18 @@ object VrRanges {
     const val PASSTHROUGH_WINDOW_MIN = 0.30f
     const val PASSTHROUGH_WINDOW_MAX = 1.50f
     const val PASSTHROUGH_WINDOW_STEP = 0.05f
+
+    const val STREAM_MONITOR_OFFSET_MIN = -1.5f
+    const val STREAM_MONITOR_OFFSET_MAX = 1.5f
+    const val STREAM_MONITOR_OFFSET_STEP = 0.05f
+
+    const val STREAM_MONITOR_DEPTH_MIN = -1.5f
+    const val STREAM_MONITOR_DEPTH_MAX = 1.5f
+    const val STREAM_MONITOR_DEPTH_STEP = 0.05f
+
+    const val STREAM_MONITOR_SCALE_MIN = 0.4f
+    const val STREAM_MONITOR_SCALE_MAX = 1.8f
+    const val STREAM_MONITOR_SCALE_STEP = 0.05f
 
     const val REPEAT_MIN_MS = 60L
     const val REPEAT_MAX_MS = 500L
@@ -242,6 +279,8 @@ data class VrSettings(
      * NO SDK device-parameter mutation. MONOCULAR/SIMULATION mode is unaffected.
      */
     val ipdScale: Float = 1.0f,
+    /** Physical screen spacing of the already-distorted eye windows, independent of scene IPD. */
+    val eyeWindowSpacing: Float = 1.0f,
     /**
      * DISTORTED = original Cardboard stereo + lens-distortion mesh (round windows, black bands
      * top/bottom). FILL = the SAME stereo + distortion, uniformly enlarged afterwards until the
@@ -315,6 +354,18 @@ data class VrSettings(
     val passthroughHeadLocked: Boolean = false,
     /** Opt in independently of the phone's movable status bar. */
     val showStreamMonitor: Boolean = false,
+    /** In-VR display mode. OFF suppresses only the VR monitor, independent of the phone status bar. */
+    val streamMonitorDisplay: VrStreamMonitorDisplay = VrStreamMonitorDisplay.OFF,
+    val streamMonitorPosition: VrStreamMonitorPosition = VrStreamMonitorPosition.TOP,
+    /** Horizontal movement from the selected default position, in metres. */
+    val streamMonitorOffsetX: Float = 0f,
+    /** Vertical movement from the selected default position, in metres. */
+    val streamMonitorOffsetY: Float = 0f,
+    /** Depth movement from the selected default position, in metres. Positive values move farther away. */
+    val streamMonitorDepthOffset: Float = 0f,
+    /** Physical panel size multiplier. */
+    val streamMonitorScale: Float = 1f,
+    val streamMonitorMetrics: VrStreamMonitorMetrics = VrStreamMonitorMetrics(),
 ) {
     /** Clamps every numeric field into its declared range. Idempotent. */
     fun sanitized(): VrSettings = copy(
@@ -339,6 +390,9 @@ data class VrSettings(
             VrRanges.BACKGROUND_BRIGHTNESS_MIN, VrRanges.BACKGROUND_BRIGHTNESS_MAX,
         ),
         ipdScale = ipdScale.coerceIn(VrRanges.IPD_SCALE_MIN, VrRanges.IPD_SCALE_MAX),
+        eyeWindowSpacing = eyeWindowSpacing.coerceIn(
+            VrRanges.EYE_WINDOW_SPACING_MIN, VrRanges.EYE_WINDOW_SPACING_MAX,
+        ),
         screenFillMode = screenFillMode,
         zoomScale = zoomScale.coerceIn(VrRanges.ZOOM_MIN, VrRanges.ZOOM_MAX),
         passthroughEnabled = passthroughEnabled,
@@ -356,6 +410,18 @@ data class VrSettings(
         passthroughRotation = passthroughRotation,
         passthroughMirror = passthroughMirror,
         passthroughHeadLocked = passthroughHeadLocked,
+        streamMonitorOffsetX = streamMonitorOffsetX.coerceIn(
+            VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+        ),
+        streamMonitorOffsetY = streamMonitorOffsetY.coerceIn(
+            VrRanges.STREAM_MONITOR_OFFSET_MIN, VrRanges.STREAM_MONITOR_OFFSET_MAX,
+        ),
+        streamMonitorDepthOffset = streamMonitorDepthOffset.coerceIn(
+            VrRanges.STREAM_MONITOR_DEPTH_MIN, VrRanges.STREAM_MONITOR_DEPTH_MAX,
+        ),
+        streamMonitorScale = streamMonitorScale.coerceIn(
+            VrRanges.STREAM_MONITOR_SCALE_MIN, VrRanges.STREAM_MONITOR_SCALE_MAX,
+        ),
     )
 
     companion object {

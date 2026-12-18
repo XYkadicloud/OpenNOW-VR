@@ -275,7 +275,7 @@ object VrSession {
         if (buttons.consume(
                 event.deviceId, shortcutKey, action, event.repeatCount,
                 track = active || key == VrKeys.BUTTON_L1 || key == VrKeys.BUTTON_R1,
-                localUi = active && (!game || shortcutKey == VrKeys.BACK),
+                localUi = active && (!game || keyboardKey != null || shortcutKey == VrKeys.BACK),
                 canceled = event.isCanceled, downTime = event.downTime,
                 cancelPrevious = {
                     router.onKey(shortcutKey, VrKeys.ACTION_UP, isGamepad = true, timeMs = event.eventTime,
@@ -285,6 +285,9 @@ object VrSession {
             )
         ) return true
         if (!active && !isGamepadSource(event.source)) return false
+        // While typing, START submits and SELECT/B cancel the editor. They must reach the
+        // keyboard before the stream/menu shortcut state machine can defer or consume them.
+        if (active && !_menuOpen.value && keyboardKey != null) return false
         if (active && key == VrKeys.BACK && (shortcutKey == VrKeys.BACK || _menuOpen.value)) {
             if (action == VrKeys.ACTION_UP && !event.isCanceled) {
                 if (_menuOpen.value) setMenuOpen(false) else setEnabled(false)
@@ -359,7 +362,7 @@ object VrSession {
      * A pad that emits BOTH keycodes and axes is handled by the debounce in handle().
      */
     fun onTriggerEvent(l2: Float, r2: Float, deviceId: Int) {
-        if (!_enabled.value || _menuOpen.value) {
+        if (!_enabled.value || _menuOpen.value || keyboardKey != null) {
             cancelTriggerHold()
             return
         }
