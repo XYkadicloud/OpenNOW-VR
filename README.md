@@ -36,19 +36,23 @@ Key design decisions (these are intentional, not oversights):
 - VR is an **overlay inside the existing `MainActivity`**, not a new Activity, so the original controller → stream input path is preserved.
 - The headline adjustable setting is **stream window size** (`screenScale`), alongside distance, brightness, curvature, vertical offset, stereo/mono mode and gamepad tuning.
 
-> **Status:** this maintenance update keeps the existing camera IPD adjustment and adds a separate control for the physical spacing of the left and right screen windows. It also updates the VR stream keyboard and floating performance monitors. GitHub Actions verification and physical-headset testing are pending. See [README-VR.md](README-VR.md) for current details.
+> **Status** v0.12.0 keeps the camera IPD adjustment and adds a separate control for the physical spacing of the left and right screen windows. It also updates the VR stream keyboard and floating performance monitors. GitHub Actions run [50264571250](https://github.com/XYkadicloud/OpenNOW-VR/actions/runs/50264571250) passed for both ABIs. Physical headset and controller testing remain unverified. See [README-VR.md](README-VR.md) for current details.
 
 ### Latest stable release
 
-- The current stable release is [v0.11.0](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0). A maintenance release for these changes will be linked here after its cloud build passes.
+- Download [v0.12.0](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.12.0), with signed release APKs and the [r12 VR module source ZIP](https://github.com/XYkadicloud/OpenNOW-VR/releases/download/v0.12.0/OpenNOW-VR-modules-20261218-r12.zip). Use ARM64 for Android phones and headsets, or x86_64 for Android emulator testing on a computer.
 
-The v0.11.0 APKs report Android version **2.6.7** and `versionCode 223`. The maintenance build targets **2.6.8** and `versionCode 224`. The APK manifest prefers external storage. If an SD card is removed or unmounted, including USB mass-storage mode, Android may stop the app until the storage is available again. The VR preview images below are automated layout previews, not physical-headset captures.
+The v0.12.0 APKs report Android version **2.6.8** and `versionCode 224`. Each ABI passed 233 VR JVM tests. The cloud-built x86_64 debug APK also passed 22 instrumentation tests on a local Android emulator. The APK manifest prefers external storage. If an SD card is removed or unmounted, including USB mass-storage mode, Android may stop the app until the storage is available again. The VR preview images below are automated layout previews, not physical-headset captures.
 
 ### VR interface previews
 
 | Stream monitor | VR quick controls |
 | --- | --- |
 | ![Automated stereo layout preview with a separate rounded stream monitor](docs/screenshots/vr-stream-monitor-test-preview.png) | ![Automated preview of the VR quick-controls panel](docs/screenshots/vr-quick-controls-test-preview.png) |
+
+The top monitor preview below was captured from the cloud-built v0.12.0 debug APK on an Android emulator.
+
+![Automated emulator capture of the monitor above the stream](docs/screenshots/vr-top-monitor-r12-test-preview.png)
 
 These are automated render previews using a synthetic red video texture and fixed test statistics. They show layout and styling only, not a real cloud game or a physical-headset capture.
 

@@ -1,6 +1,6 @@
 # OpenNOW-VR 交接文档（给接手的 Agent）
 
-> 更新：2026-12-18（Asia/Kuala_Lumpur）
+> 更新日期为 2026-12-18
 > **本文是唯一入口。先读完第 0、2、3 节，再动手。**
 > 编写原则：只记录已用磁盘文件 / GitHub API 核实的事实。凡未验证的一律标注「未验证」或「待真机」，
 > 不得把「计划做」「应该可以」写成「已完成」。本文所有路径、run ID、常量均可自行复核。
@@ -14,7 +14,7 @@
    不是立体视频。
 2. **现在到哪一步**：主分支工作树保留相机视差 IPD，并新增畸变后输出层的左右眼手机屏幕窗口间距；
    另有同屏 PC 软键盘、VR 性能设置页、手柄焦点与鼠标映射修复。用户要求使用 GitHub Actions 云端构建。
-   当前改动尚未推送，本轮完整构建与测试待云端验证。
+   代码已推送 main，最终提交 `48fc3f7`，云端 run `50264571250` 四个 job 成功，两种架构各 233 项 VR JVM 测试通过。
 3. **最重要的一条经验**：**CI 全绿 ≠ 真机能用**。曾经出现 AAR 缺 `libcardboard_sdk_jni.so`，
    CI 全绿但用户点「进入 VR」直接闪退（已修）；更隐蔽的一次是 `VrModeHost` 的 Compose
    `DisposableEffect` 竞态把刚创建的 VR view 误销毁，真机「进 VR 啥也没有」（§12，已修）。
@@ -22,8 +22,7 @@
 4. **绝对不能做**：3D/SBS/左右眼不同内容、gaze/眼球/凝视/dwell/头部动作确认、
    把电视版 UI 放回主界面、把 2.3.8 只改个版本号冒充适配、
    **把 `DisposableEffect` 清理逻辑改回读共享 `viewRef` 的写法**（§12.3）。
-5. **本轮后续**：推送后核对 ARM64 / x86_64 云端构建与测试，再发布新 Stable 及模块源码包；
-   用户实机复测鼠标、手柄、软键盘、IPD、窗口间距、两种统计面板和 R8 release 包。旧构建结果不作本轮验收。
+5. 本轮下载入口为 [v0.12.0](https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.12.0)，附两种架构正式 APK 和 r12 模块源码包。实体手机、手柄、头显及真实云游戏串流未验证，复测项目见 §28。
 
 ---
 
@@ -32,18 +31,18 @@
 ### 1.1 本地主仓库（所有改动都在这里）
 
 ```
-C:\Users\HP\WorkBuddy AI\2026-10-31-07-17-59\OpenNOW-VR
+C:\Users\HP\Documents\Codex\2026-12-15\https-github-com-xykadicloud-opennow-vr-7\work\OpenNOW-VR
 ```
 
 Git Bash 等价路径：
 
 ```
-/c/Users/HP/WorkBuddy AI/2026-10-31-07-17-59/OpenNOW-VR
+/c/Users/HP/Documents/Codex/2026-12-15/https-github-com-xykadicloud-opennow-vr-7/work/OpenNOW-VR
 ```
 
 - 分支：`main`，远端：`origin`
 - 提交身份：`XYkadicloud <XYkadicloud@users.noreply.github.com>`
-- 进入方式（Git Bash）：`cd "/c/Users/HP/WorkBuddy AI/2026-10-31-07-17-59/OpenNOW-VR"`
+- 进入方式（Git Bash）：`cd "/c/Users/HP/Documents/Codex/2026-12-15/https-github-com-xykadicloud-opennow-vr-7/work/OpenNOW-VR"`
 
 ### 1.2 GitHub 远端
 
@@ -54,13 +53,8 @@ https://github.com/XYkadicloud/OpenNOW-VR
 - 公开仓库，默认分支 `main`
 - 唯一启用的工作流：`.github/workflows/vr-build.yml`（`vr-build`）
 - Actions 页面：`https://github.com/XYkadicloud/OpenNOW-VR/actions`
-- APK 工件名（v0.9.0 起两个，见 §26）：
-  **`opennow-vr-release-arm64-v8a`**（正式版唯一发布产物，外层 zip 内是
-  `app-arm64-v8a-release.apk`）、`opennow-vr-debug-arm64-v8a`（诊断备用，
-  外层 zip 内是 `app-arm64-v8a-debug.apk`）。历史 run 只有后者。
-- **发布状态快照**：`v0.11.0` 于 2026-12-17 发布为 Stable，Release ID `485821334`，
-  tag 指向 `99f283c`。当前 `main` 还包含后续仅文档提交。`v0.10.0` 预发布保持不变。
-  Android 应用版本为 `2.6.7` / `versionCode=223`。
+- 正式包工件为 `opennow-vr-release-arm64-v8a` 与 `opennow-vr-release-x86_64`，另有对应的 debug 工件供诊断。ARM64 用于手机，x86_64 用于电脑 Android 模拟器。
+- 当前发布入口为 `v0.12.0`，代码 tag 对应 `48fc3f71238f0a7ae1776c0896bcb4453e102143`，Android 应用版本为 `2.6.8` / `versionCode=224`。`v0.11.0` 为旧版，记录见 §27.4。
 
 **上游项目链接（2026-11-06 用 GitHub API 逐一核实可访问）**：
 
@@ -2104,7 +2098,7 @@ CI 的 Gradle 下载加固与预热步骤。
 | **`v0.8.0`** | **Pre-release** | Release ID `440214109`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.8.0>；tag 在 `fd743ea`。3 个资源：`app-arm64-v8a-debug.apk` **62078136 B**、`sdk-debug.aar` **388092 B**、`OpenNOW-VR-modules-20261110-r8.zip` **474907 B**（54 entries） |
 | **`v0.9.0`** | **正式版 / Stable（历史）** | Release ID `440293521`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.9.0>；tag @ `aecf7e3`，`prerelease=false`。历史构建与资产见 **§25.7 / §26.8** |
 | **`v0.10.0`** | **Pre-release（历史）** | 2026-12-15 发布，保留原有两个架构的 APK 和 r10 模块包，不覆盖 |
-| **`v0.11.0`** | **正式版 / Stable（当前）** | Release ID `485821334`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0>；`prerelease=false`，tag 指向代码提交 `99f283c0d182abf8845ebed94d3300f79e5a1da5`。包含 ARM64 手机 APK、PC Android 模拟器用 x86_64 APK 和 r11 模块包，构建与资产详情见 **§27.4** |
+| **`v0.11.0`** | **历史正式版 / Stable** | Release ID `485821334`，<https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.11.0>；`prerelease=false`，tag 指向代码提交 `99f283c0d182abf8845ebed94d3300f79e5a1da5`。包含 ARM64 手机 APK、PC Android 模拟器用 x86_64 APK 和 r11 模块包，构建与资产详情见 **§27.4** |
 
 - `upstream-2.3.8` 分支在 CI 绿灯后 **fast-forward 合入 `main`**（`0e387d0..fd743ea`），
   tag `v0.8.0` 打在 `fd743ea`；之后若有纯文档提交，`main` 只领先 docs-only commit，代码相同。
@@ -2376,7 +2370,7 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 | --- | --- |
 | `:app:testDebugUnitTest` 与 `:app:compileDebugAndroidTestKotlin` | 仅旧版 v0.11.0 CI 结果，不代表 §28 修改 |
 | 本轮 `git diff --check` | 已通过一次初检；推送前再次核对 |
-| 本轮云端构建和 JVM 测试 | 待 GitHub Actions 执行 |
+| 后续 §28 的云端构建和 JVM 测试 | 已由 run `50264571250` 验证，见 §28 |
 | PS4 / Xbox 控制器、鼠标、Cardboard 头显和真实云游戏 | 未在用户设备上操作，须实机复测 |
 
 自动化截图位于 `docs/screenshots/`，使用合成红色视频纹理和固定测试统计值。只展示 UI 布局，不能作为真实串流或头显实测凭证。
@@ -2405,7 +2399,7 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 - 头显菜单的「画面」页把“左右眼窗口间距”放在 IPD 后一行。手机端与头显端都读写同一个持久化字段。
 - 软键盘改成同屏 87 键 QWERTY 布局，含功能键、数字行、编辑导航键与修饰键。手柄方向键和左摇杆导航，A 选择，Start 提交，B 取消。
 - VR 设置加入“性能”页，可控制关闭 / 紧凑 / 详细模式、上方 / 右侧位置、XYZ 偏移、尺寸和 11 项监控指标。旧版仅有 `showStreamMonitor=true` 的设置迁移到紧凑模式。
-- Android 应用版本目标为 `2.6.8` / `versionCode 224`，GitHub 正式版目标为 `v0.12.0`。Actions 工作流会同时构建 ARM64 手机包与 x86_64 PC Android 模拟器包。
+- Android 应用版本为 `2.6.8` / `versionCode 224`，GitHub 版本为 `v0.12.0`。Actions 已构建 ARM64 手机包与 x86_64 PC Android 模拟器包。
 - GitHub Actions 只负责云端构建、测试和上传工件，不会创建 Release。完成云端验证后，需要下载工件、更新 README / 本交接文档、制作包含新增文件的模块源码 ZIP，再通过 GitHub API 发布 Stable。
 - `README.md` 的 VR 截图是自动化版式预览，使用合成画面和测试统计值，不是本轮头显实测照片。
 
@@ -2414,14 +2408,39 @@ Stable 也仍然是 debug 构建。用户要的是 `assembleRelease` 正式构�
 | 检查 | 状态 |
 | --- | --- |
 | 键盘布局和几何 JVM 定向检查 | 子代理编译并运行 30 项 JUnit 测试，通过；该检查未覆盖 Android 集成层 |
-| 完整 Gradle / Android 编译和全套 VR JVM 测试 | 用户指定云端构建，本地未运行；GitHub Actions 待触发 |
-| `git diff --check` | 首轮通过，推送前应再次运行 |
+| 完整 Gradle / Android 编译和全套 VR JVM 测试 | 用户指定云端构建，本地未运行 Gradle。run `50264571250` 四个 job 全部成功，各架构 18 suites / 233 tests / 0 failures / 0 errors / 0 skipped |
+| `git diff --check` | 已通过 |
 | GL 输出层移动及 Cardboard 光学效果 | 静态代码与纯几何计算已接线，真实屏幕效果待头显复测 |
 | 鼠标、PS4 / Xbox 手柄、串流键盘及悬浮性能面板 | 代码路径已检查，用户实体设备行为待复测 |
 
 ### 28.3 发布验收
 
-- 必须确认本轮 ARM64 和 x86_64 两个 release APK 构建、签名、non-debuggable、native 库守卫及 VR JVM 测试均通过。
-- 只有当前提交的 Actions run 全绿后才创建 `v0.12.0` Stable。Release 应附 ARM64 APK、x86_64 模拟器 APK 与含本轮新增文件的模块源码 ZIP，不上传 debug APK。
+- ARM64 和 x86_64 两个 release APK 的云端构建、签名、non-debuggable、native 库守卫及 VR JVM 测试均通过。下载后再次用本机 `apksigner` 和 `aapt` 核验通过，版本为 `2.6.8` / `224`，安装位置为 `preferExternal`。签名证书与 v0.11.0 一致。
+- 发布资产为 ARM64 正式 APK、x86_64 模拟器正式 APK 与 `OpenNOW-VR-modules-20261218-r12.zip`。构建源码提交为 `48fc3f71238f0a7ae1776c0896bcb4453e102143`。
 - 发布后验证 Release ID、资产名称 / 大小和下载页，并把 run ID、commit、版本、测试数及未完成的真机验证更新到本节。
-- 用户提供的 GitHub 令牌不得放进源码、文档、ZIP、命令输出或 release notes；优先使用本机 Git Credential Manager 的现有凭据。
+- 用户提供的 GitHub 令牌仅从仓库外配置读取，推送与发布禁用交互凭据弹窗，不将令牌写入源码、文档、ZIP、命令输出或 release notes。
+
+### 28.4 最终云端与下载核验
+
+- 最终 Actions 记录为 <https://github.com/XYkadicloud/OpenNOW-VR/actions/runs/50264571250>，构建提交为 `48fc3f71238f0a7ae1776c0896bcb4453e102143`。中间提交 `87a180d` 的 run 已取消，不能作为发布构建。
+- 最后补正六分类菜单侧栏高度，六个分类均位于底部提示上方。数值滑轨根据标签宽度让出位置。
+- ARM64 APK 为 34,832,268 字节，SHA-256 为 `3d82e0a80db257cbee72d8a01fbcc2507c3379ea111aef914b5148f528cbfa26`。
+- x86_64 APK 为 40,641,127 字节，SHA-256 为 `15a65740cac8067a2933bfe17e1db38c50a17fe0114856d94e347b1b2418cb15`。
+- 两份 APK 都包含对应 ABI 的 Cardboard JNI、GfxPluginCardboard、opennow_native、opennow_nvst 和 WebRTC 原生库，签名与上一正式版一致。
+- 同次云端构建的 x86_64 debug 与测试包已在本机 Android 模拟器安装，22 项 instrumentation 测试通过。覆盖手柄自动焦点、Start / Options、键盘输入与返回、指标选择、对话框和双眼面板。实体手机、PS4 / Xbox 手柄、真实串流和 Cardboard 光学效果仍未验证。
+- 键盘选择标准 87 键无数字小键盘布局。Ctrl / Alt / Meta 或远端编辑导航键发送后清空本地草稿缓存，后续输入继续发送到远端，避免本地与远端文本失步。
+- APK 优先安装到外部存储。SD 卡卸载（包括 USB 大容量存储模式）或拔出时，Android 会终止在该存储上的应用，应用暂时不可用。
+
+### 28.5 发布前补测与上方面板深度修正
+
+最初 18 项模拟器输入和面板测试通过。旧立体截图用例未显式选择右侧，默认位置改为上方后三个用例失败。检查实际顶端画面时又发现上方面板深度重复计算，来源平面本身已位于 z=-1，模型矩阵再直接平移 -depth 会额外后移一米，造成面板变小并在投影中接近游戏。提交 `48fc3f7` 修正这个距离，并增加上方投影不重叠断言。截图用例显式测试右侧布局，并补上上方布局用例。
+
+最终 run `50264571250` 两架构各 233 项 JVM 测试通过。同次云端 debug 包在模拟器执行 22 项 instrumentation 测试，全部通过。测试日志与原始截图保存在仓库外 `outputs/cloud-r12-device-final/`，README 的新增上方面板图为其中的自动化截图，游戏区仍为合成纹理。
+
+### 28.6 v0.12.0 正式发布记录
+
+- 已于 2026-12-18 发布为 Stable，Release ID 为 `487687666`，`draft=false`、`prerelease=false`，并确认为 GitHub latest。
+- 下载页为 <https://github.com/XYkadicloud/OpenNOW-VR/releases/tag/v0.12.0>。tag 指向已通过云端构建的代码提交 `48fc3f71238f0a7ae1776c0896bcb4453e102143`，后续文档提交不改变 APK 对应源码。
+- 三个公开资产均已实际发起下载请求，返回成功且文件头为有效 ZIP / APK。GitHub 资产 digest 与本地 SHA-256 一致。
+- r12 模块源码 ZIP 共 113 个条目，包含 29 个 VR 核心 Kotlin 文件、宿主接入代码、VR 与输入测试、构建配置、SDK 参考源码和文档截图。源码来自构建提交，文档包含发布前整理的操作说明。`SOURCE_MAP.json` 与 `MANIFEST.txt` 文件大小及哈希已逐项核对。包大小为 11,395,390 字节，SHA-256 为 `b70a65bcb9c20f7425ad2dc147f5af37145069f9873dfd10f96a38e25ce34b61`。
+- 本轮备份位于仓库外 `outputs/backups/20261218-141113/`。没有更改用户的账号选择或认证程序，推送与发布从仓库外令牌配置读取凭据并禁用交互提示。
