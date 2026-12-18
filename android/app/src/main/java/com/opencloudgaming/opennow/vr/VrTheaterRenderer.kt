@@ -1680,7 +1680,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
                 accent.color = if (chosen) focusColor else if (on) c[1] else c[6]
                 canvas.drawCircle(if (on) 704f else 678f, center, 10f, accent)
             } else if (item.kind == VrMenuItemKind.RANGE) {
-                val left = 370f
+                val left = maxOf(370f, 182f + label.measureText(item.label) + 18f)
                 val right = minOf(570f, valueLeft - 24f)
                 val span = (item.max - item.min).coerceAtLeast(0.0001f)
                 val fraction = ((VrMenuModel.rawValue(s, item.id) - item.min) / span).coerceIn(0f, 1f)
