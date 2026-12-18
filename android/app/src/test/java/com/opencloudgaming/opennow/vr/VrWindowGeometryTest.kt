@@ -97,6 +97,11 @@ class VrWindowGeometryTest {
             depthOffset = .5f,
         )
         assertTrue(defaults[13] > .1f + .8f)
+        assertEquals("top monitor must use the requested physical depth",
+            -(2.2f - .025f), -defaults[10] + defaults[14], 1e-5f)
+        val bottomAtScreenDepth = (defaults[13] - defaults[5] / 2f) *
+            2.2f / (defaults[10] - defaults[14])
+        assertTrue("top monitor must clear the cinema in projection", bottomAtScreenDepth > .1f + .8f)
         assertEquals(.3f, adjusted[12] - defaults[12], 1e-5f)
         assertEquals(-.2f + (adjusted[5] - defaults[5]) * .62f,
             adjusted[13] - defaults[13], 1e-5f)

@@ -49,6 +49,9 @@ class VrStereoStatsInstrumentedTest {
     @Test fun movingAndScalingTheCinemaMovesTheWholeMonitorInSingleEyePreview() =
         checkMonitor(wide = true, mono = true)
 
+    @Test fun topMonitorStaysAboveTheCinemaWhileItsScaleAndDistanceChange() =
+        checkMonitor(wide = true, mono = true, position = VrStreamMonitorPosition.TOP)
+
     // Replace only the sensor sample on an emulator. Use the actual SDK projection, lens
     // distortion, production tracking, video surface and monitor texture for both eyes.
     private fun useControlledPose(): HeadTransform {
@@ -67,16 +70,23 @@ class VrStereoStatsInstrumentedTest {
         return centered
     }
 
-    private fun checkMonitor(wide: Boolean, mono: Boolean = false) {
+    private fun checkMonitor(
+        wide: Boolean,
+        mono: Boolean = false,
+        position: VrStreamMonitorPosition = VrStreamMonitorPosition.RIGHT,
+    ) {
         val show = mutableStateOf(true)
         val window = compose.activity.window
         compose.runOnUiThread {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            VrSession.updateSettings(VrSettings.DEFAULT.copy(streamMonitorPosition = position,
+                streamMonitorDisplay = VrStreamMonitorDisplay.DETAILED))
             if (mono) {
                 VrSession.updateSettings(VrSettings.DEFAULT.copy(viewerMode = VrViewerMode.SIMULATION,
                     screenScale = .8f, screenDistanceMeters = 3.2f, zoomScale = 1f,
-                    headTrackingEnabled = false, backgroundEnabled = false))
+                    headTrackingEnabled = false, backgroundEnabled = false,
+                    streamMonitorPosition = position, streamMonitorDisplay = VrStreamMonitorDisplay.DETAILED))
                 VrSession.setVideoAspect(1376, 640)
             } else if (wide) VrSession.setVideoAspect(1680, 720) else VrSession.setVideoAspect(540, 1080)
             VrSession.setStreamContent(true, false)
@@ -124,11 +134,12 @@ class VrStereoStatsInstrumentedTest {
         val monitor = compose.onNodeWithTag("vr-stream-stats")
         monitor.assertIsDisplayed()
         if (mono) {
-            val near = measureSingleEye(capture("mono-near"))
+            val tag = if (position == VrStreamMonitorPosition.TOP) "mono-top" else "mono"
+            val near = measureSingleEye(capture("$tag-near"), position)
             compose.runOnIdle { VrSession.updateSettings(VrSession.settings.value.copy(screenDistanceMeters = 4.8f)) }
-            val far = measureSingleEye(capture("mono-far"))
+            val far = measureSingleEye(capture("$tag-far"), position)
             compose.runOnIdle { VrSession.updateSettings(VrSession.settings.value.copy(screenScale = .55f)) }
-            val small = measureSingleEye(capture("mono-small"))
+            val small = measureSingleEye(capture("$tag-small"), position)
             for (i in 0..1) {
                 assertTrue(far[i].height().toFloat() / near[i].height() in .60f.. .74f)
                 assertTrue(small[i].height().toFloat() / far[i].height() in .62f.. .75f)
@@ -196,7 +207,7 @@ class VrStereoStatsInstrumentedTest {
         }
     }
 
-    private fun measureSingleEye(image: Bitmap): List<android.graphics.Rect> {
+    private fun measureSingleEye(image: Bitmap, position: VrStreamMonitorPosition): List<android.graphics.Rect> {
         val game = android.graphics.Rect()
         val stats = android.graphics.Rect()
         for (y in 0 until image.height step 2) for (x in 0 until image.width step 2) {
@@ -207,8 +218,11 @@ class VrStereoStatsInstrumentedTest {
                 stats.union(x, y, x + 1, y + 1)
             }
         }
-        assertTrue("Missing game or side panel: $game, $stats", game.height() > 80 && stats.height() > 70)
-        assertTrue("Monitor overlaps or clips: $game, $stats", stats.left > game.right && stats.right < image.width - 2)
+        assertTrue("Missing game or panel: $game, $stats", game.height() > 80 && stats.height() > 20)
+        val separated = if (position == VrStreamMonitorPosition.TOP) stats.bottom < game.top
+            else stats.left > game.right
+        assertTrue("Monitor overlaps or clips: $game, $stats", separated && stats.left > 2 &&
+            stats.right < image.width - 2 && stats.top > 2 && stats.bottom < image.height - 2)
         assertTrue("Monitor taller than screen: $game, $stats", stats.height() <= game.height() * 1.1f)
         return listOf(game, stats)
     }

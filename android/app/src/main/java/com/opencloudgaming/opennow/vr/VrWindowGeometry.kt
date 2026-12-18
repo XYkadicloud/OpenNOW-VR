@@ -211,7 +211,8 @@ internal object VrWindowGeometry {
                 out[10] = 1f
                 out[12] = centerX + offsetX
                 out[13] = centerY + halfHeight + panelHeight * .62f + offsetY
-                out[14] = -panelDepth
+                // The captured source plane is already at z = -1.
+                out[14] = 1f - panelDepth
             }
             VrStreamMonitorPosition.RIGHT -> {
                 val baselineRange = hypot(edgeX, edgeDepth).coerceAtLeast(.1f)
