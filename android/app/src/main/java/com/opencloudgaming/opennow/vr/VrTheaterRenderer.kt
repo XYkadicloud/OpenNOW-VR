@@ -1606,7 +1606,7 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         // screen-space GL overlay in onFinishFrame() — see drawScreenSpaceAlignmentLine().
     }
 
-    /** Five large rows share their vertical rhythm with the category list on the left. */
+    /** Five setting rows and all category tabs fit above the footer. */
     private fun drawMenu(canvas: Canvas, s: VrSettings) {
         val title = titlePaint ?: return
         val label = bodyPaint ?: return
@@ -1641,18 +1641,21 @@ class VrTheaterRenderer internal constructor(private val context: Context, frame
         if (editing) canvas.drawText("编辑中", 168f, 41f, value)
 
         // A narrow marker identifies the category. Only the focused setting has a solid fill.
+        val tabStride = (lastY - firstY + 8f) / VrMenuModel.pages.size
+        val tabHeight = tabStride - 8f
         label.textSize = 26f
         VrMenuModel.pages.forEachIndexed { i, category ->
-            val top = firstY + i * MENU_ROW_HEIGHT
+            val top = firstY + i * tabStride
             val active = category == page
             if (active) {
                 tab.color = c[2]
-                canvas.drawRoundRect(20f, top, 146f, top + rowHeight, 12f, 12f, tab)
+                canvas.drawRoundRect(20f, top, 146f, top + tabHeight, 12f, 12f, tab)
                 accent.color = c[4]
-                canvas.drawRoundRect(20f, top + 10f, 26f, top + rowHeight - 10f, 3f, 3f, accent)
+                canvas.drawRoundRect(20f, top + 10f, 26f, top + tabHeight - 10f, 3f, 3f, accent)
             }
             label.color = if (active) c[4] else c[7]
-            canvas.drawText(category.title, 83f - label.measureText(category.title) / 2f, top + 36f, label)
+            val baseline = top + tabHeight / 2f - (label.ascent() + label.descent()) / 2f
+            canvas.drawText(category.title, 83f - label.measureText(category.title) / 2f, baseline, label)
         }
 
         for (row in window) {
